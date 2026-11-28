@@ -1,0 +1,5 @@
+sched
+test_sched
+*.exe
+*.o
+results/*.csv

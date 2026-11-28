@@ -1,0 +1,272 @@
+/* Hand-checked scheduling cases, input validation, and invariant sweeps. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "sim.h"
+#include "workload.h"
+#include "report.h"
+
+static int passed, failed;
+
+#define EXPECT(cond, ...) do { if (cond) passed++; else { failed++; \
+    printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static Proc *load(const char *text, int *n)
+{
+    Proc *p;
+    char err[256];
+    if (workload_parse(text, &p, n, err, sizeof err) != 0) {
+        printf("  bad test workload: %s\n", err);
+        exit(1);
+    }
+    return p;
+}
+
+static const Proc *find(const Sim *s, int pid)
+{
+    for (int i = 0; i < s->n; i++)
+        if (s->procs[i].pid == pid) return &s->procs[i];
+    return NULL;
+}
+
+/* Runs one case with cs = 0 unless given, and checks the invariants every time. */
+static void run(Sim *s, Metrics *m, const char *text, const Policy *pol, Config cfg)
+{
+    int n;
+    Proc *p = load(text, &n);
+    sim_run(s, p, n, &cfg, pol);
+    metrics_compute(s, m);
+    EXPECT(m->checks_passed == m->checks_total, "%s invariants failed: %s", pol->name, m->failed);
+    free(p);
+}
+
+static Config cfg0(void)
+{
+    Config c = default_config();
+    c.cs = 0;
+    return c;
+}
+
+static void test_fcfs_convoy(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 0 0 24\n2 0 0 3\n3 0 0 3\n", &POL_FCFS, cfg0());
+    EXPECT(find(&s, 1)->t_ready == 0 && find(&s, 2)->t_ready == 24 && find(&s, 3)->t_ready == 27,
+           "FCFS waits should be 0, 24, 27");
+    EXPECT(m.avg_wait == 17.0, "FCFS avg wait %.2f, expected 17", m.avg_wait);
+    sim_free(&s);
+}
+
+static void test_rr(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 0 0 24\n2 0 0 3\n3 0 0 3\n", &POL_RR, cfg0());
+    EXPECT(find(&s, 1)->t_ready == 6 && find(&s, 2)->t_ready == 4 && find(&s, 3)->t_ready == 7,
+           "RR q=4 waits should be 6, 4, 7");
+    EXPECT(find(&s, 3)->first_run == 7, "RR P3 should first run at 7");
+    EXPECT(m.nswitch == 4, "RR switches %d, expected 4", m.nswitch);
+    sim_free(&s);
+}
+
+static void test_srtf(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 0 0 8\n2 1 0 4\n3 2 0 9\n4 3 0 5\n", &POL_SRTF, cfg0());
+    EXPECT(m.avg_wait == 6.5, "SRTF avg wait %.2f, expected 6.5", m.avg_wait);
+    EXPECT(find(&s, 1)->finish == 17 && find(&s, 3)->finish == 26, "SRTF finish times");
+    sim_free(&s);
+}
+
+static void test_priority(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 0 3 5\n2 1 1 3\n3 2 2 2\n", &POL_PRIO, cfg0());
+    EXPECT(find(&s, 1)->finish == 10 && find(&s, 2)->finish == 4 && find(&s, 3)->finish == 6,
+           "PRIO finish should be 10, 4, 6");
+    EXPECT(m.npreempt == 1, "PRIO preemptions %d, expected 1", m.npreempt);
+    sim_free(&s);
+}
+
+static void test_io_and_switch_cost(void)
+{
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.cs = 1;
+    run(&s, &m, "1 0 0 3 4 2\n", &POL_FCFS, c);
+    EXPECT(find(&s, 1)->finish == 10, "finish %d, expected 10", find(&s, 1)->finish);
+    EXPECT(m.busy == 5 && m.idle == 4 && m.sw == 1, "busy/idle/switch %d/%d/%d, expected 5/4/1", m.busy, m.idle, m.sw);
+    sim_free(&s);
+}
+
+static void test_io_device(void)
+{
+    Sim s; Metrics m;
+    const char *w = "1 0 0 2 5 1\n2 0 0 2 5 1\n";
+    Config serial = cfg0();
+    serial.io_parallel = 0;
+    run(&s, &m, w, &POL_FCFS, serial);
+    EXPECT(find(&s, 2)->finish == 13, "serial I/O: P2 finish %d, expected 13", find(&s, 2)->finish);
+    sim_free(&s);
+
+    Config c = cfg0();
+    c.io_parallel = 1;
+    run(&s, &m, w, &POL_FCFS, c);
+    EXPECT(find(&s, 2)->finish == 10, "parallel I/O: P2 finish %d, expected 10", find(&s, 2)->finish);
+    sim_free(&s);
+}
+
+static void test_idle_gap(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 5 0 3\n", &POL_FCFS, cfg0());
+    EXPECT(find(&s, 1)->finish == 8 && m.idle == 5, "idle gap: finish 8 and idle 5");
+    sim_free(&s);
+}
+
+static void test_mlfq_demotion(void)
+{
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.aging = c.boost = 0;
+    run(&s, &m, "1 0 0 30\n", &POL_AWMLFQ, c);
+    EXPECT(find(&s, 1)->finish == 30 && find(&s, 1)->level == 2, "one CPU-bound job ends in the bottom queue");
+    sim_free(&s);
+}
+
+static void test_mlfq_preempt_keeps_quantum(void)
+{
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.aging = c.boost = 0;
+    /* P1 is demoted at 4, preempted by P2 at 6, then resumes with its leftover quantum. */
+    run(&s, &m, "1 0 0 10\n2 6 0 2\n", &POL_AWMLFQ, c);
+    EXPECT(find(&s, 2)->finish == 8 && find(&s, 1)->finish == 12, "P2 finish 8, P1 finish 12");
+    EXPECT(m.npreempt == 1, "preemptions %d, expected 1", m.npreempt);
+    sim_free(&s);
+}
+
+static void test_mlfq_classification(void)
+{
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.aging = c.boost = 0;
+    /* tau starts at q0 = 4; alpha = 0.5. Short bursts keep tau <= 4, long ones push it past 8. */
+    run(&s, &m, "1 0 0 2 5 2 5 2\n2 0 0 20 5 20\n", &POL_AWMLFQ, c);
+    EXPECT(find(&s, 1)->level == 0, "short-burst job should stay in queue 0, got %d", find(&s, 1)->level);
+    EXPECT(find(&s, 2)->level == 2, "long-burst job should be in queue 2, got %d", find(&s, 2)->level);
+    sim_free(&s);
+}
+
+/* One long low-priority job against a stream of short jobs that keeps the CPU full. */
+static void test_starvation_stream(void)
+{
+    char text[8192];
+    int len = sprintf(text, "1 0 9 100\n");
+    for (int i = 0; i < 100; i++)
+        len += sprintf(text + len, "%d %d 0 3\n", i + 2, 1 + 3 * i);
+
+    Sim s; Metrics m;
+    run(&s, &m, text, &POL_PRIO, cfg0());
+    int prio_wait = find(&s, 1)->max_wait;
+    sim_free(&s);
+
+    run(&s, &m, text, &POL_AWMLFQ, cfg0());
+    int mlfq_wait = find(&s, 1)->max_wait, mlfq_finish = find(&s, 1)->finish;
+    sim_free(&s);
+
+    printf("  starvation stream: long job max wait PRIO=%d, AWMLFQ=%d (finish %d)\n",
+           prio_wait, mlfq_wait, mlfq_finish);
+    EXPECT(prio_wait >= 290, "PRIO should starve the long job (max wait %d)", prio_wait);
+    EXPECT(mlfq_wait <= 60, "AW-MLFQ aging should bound the long job's wait (max wait %d)", mlfq_wait);
+}
+
+static void test_bad_input(void)
+{
+    const char *bad[] = {
+        "1 0 0 5 3\n",          /* ends with I/O */
+        "1 -2 0 5\n",           /* negative arrival */
+        "1 0 0 5\n1 3 0 2\n",   /* duplicate pid */
+        "1 0 0 5x\n",           /* not a number */
+        "1 0 0 0\n",            /* zero burst */
+        "# only a comment\n",   /* empty */
+    };
+    for (int i = 0; i < 6; i++) {
+        Proc *p;
+        int n;
+        char err[256] = "";
+        int rc = workload_parse(bad[i], &p, &n, err, sizeof err);
+        EXPECT(rc != 0 && err[0], "bad input %d should be rejected", i);
+        if (rc == 0) free(p);
+    }
+    Proc *p;
+    int n;
+    char err[256];
+    EXPECT(workload_parse("# comment\n\n1 0 2 3 4 5  # trailing\r\n", &p, &n, err, sizeof err) == 0 && n == 1
+           && p[0].nbursts == 3, "valid input with comments and CRLF should parse");
+    free(p);
+}
+
+/* Every policy on many generated workloads must keep all invariants. */
+static void test_invariant_sweep(void)
+{
+    const char *types[] = { "io", "cpu", "mixed", "stress", "phase" };
+    const Policy *pols[] = { &POL_FCFS, &POL_SRTF, &POL_RR, &POL_PRIO, &POL_AWMLFQ };
+    int runs = 0, bad = 0;
+
+    for (int t = 0; t < 5; t++)
+        for (unsigned long long seed = 1; seed <= 5; seed++)
+            for (int cs = 0; cs <= 2; cs++)
+                for (int io = 0; io <= 1; io++)
+                    for (int k = 0; k < 5; k++) {
+                        Proc *p;
+                        int n;
+                        workload_generate(types[t], t == 3 ? 120 : 30, seed, &p, &n);
+                        Config c = default_config();
+                        c.cs = cs;
+                        c.io_parallel = io;
+                        Sim s; Metrics m;
+                        sim_run(&s, p, n, &c, pols[k]);
+                        metrics_compute(&s, &m);
+                        runs++;
+                        if (m.checks_passed != m.checks_total) {
+                            bad++;
+                            printf("  sweep fail: %s %s seed=%llu cs=%d io=%d: %s\n",
+                                   pols[k]->name, types[t], seed, cs, io, m.failed);
+                        }
+                        sim_free(&s);
+                        free(p);
+                    }
+    printf("  invariant sweep: %d runs, %d failed\n", runs, bad);
+    EXPECT(bad == 0, "invariant sweep had %d failing runs", bad);
+}
+
+static void test_generator_repeatable(void)
+{
+    Proc *a, *b;
+    int na, nb;
+    workload_generate("mixed", 50, 42, &a, &na);
+    workload_generate("mixed", 50, 42, &b, &nb);
+    EXPECT(na == nb && memcmp(a, b, na * sizeof(Proc)) == 0, "same seed should give the same workload");
+    free(a);
+    free(b);
+}
+
+int main(void)
+{
+    test_fcfs_convoy();
+    test_rr();
+    test_srtf();
+    test_priority();
+    test_io_and_switch_cost();
+    test_io_device();
+    test_idle_gap();
+    test_mlfq_demotion();
+    test_mlfq_preempt_keeps_quantum();
+    test_mlfq_classification();
+    test_starvation_stream();
+    test_bad_input();
+    test_generator_repeatable();
+    test_invariant_sweep();
+    printf("%d checks passed, %d failed\n", passed, failed);
+    return failed != 0;
+}
