@@ -7,3 +7,4 @@
 *.zip binary
 # Report sources are not part of the source-code ZIP (make dist).
 report/ export-ignore
+HANDOVER.md export-ignore
