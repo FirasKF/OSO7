@@ -23,6 +23,11 @@ Config default_config(void)
     c.alpha = 0.5;
     c.aging = 50;
     c.boost = 200;
+    c.adapt = 1;
+    c.pct = 80;
+    c.window = 20;
+    c.every = 10;
+    c.allot = 1;
     c.starve = 100;
     return c;
 }
@@ -355,11 +360,13 @@ int sim_run(Sim *s, const Proc *procs, int n, const Config *cfg, const Policy *p
         p->q_left = p->version = 0;
         p->level = 0;
         p->tau = cfg->q[0];
+        p->burst_level = p->allot_used = p->mark_run = p->mark_io = 0;
         p->t_ready = p->t_run = p->t_io = 0;
         p->first_run = p->finish = -1;
         p->max_wait = 0;
         push(s, p->arrival, EV_ARRIVAL, i);
     }
+    if (pol->init) pol->init(s);
     if (pol->boost && cfg->boost > 0) push(s, cfg->boost, EV_BOOST, -1);
 
     /* Main loop: handle events in time order; once the last event at the
@@ -386,4 +393,5 @@ void sim_free(Sim *s)
     free(s->ioq);
     free(s->heap);
     free(s->gantt);
+    free(s->qtrace);
 }

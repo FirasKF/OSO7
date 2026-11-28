@@ -64,8 +64,20 @@ void print_summary(const Sim *s, const Metrics *m)
            m->avg_wait, m->avg_tat, m->avg_resp);
     printf("Makespan %d = busy %d + idle %d + switching %d | CPU util %.1f%% | Throughput %.2f /100t\n",
            m->makespan, m->busy, m->idle, m->sw, m->util, m->thru);
-    printf("Context switches %d | Preemptions %d | Max single wait %d | Starved (wait > %d) %d | Jain %.3f\n",
-           m->nswitch, m->npreempt, m->max_wait, s->cfg.starve, m->starved, m->jain);
+    printf("Context switches %d | Preemptions %d | Max single wait %d | Starved (wait > %d) %d\n",
+           m->nswitch, m->npreempt, m->max_wait, s->cfg.starve, m->starved);
+    printf("Jain's index: %.3f over CPU/turnaround, %.3f over CPU/(CPU+waiting)\n", m->jain, m->jain_w);
+    if (s->pol == &POL_AWMLFQ) {
+        printf("AW-MLFQ quanta: start ");
+        for (int l = 0; l < s->cfg.nq; l++) printf(l ? ",%d" : "%d", s->cfg.q[l]);
+        printf(" -> end ");
+        for (int l = 0; l < s->cfg.nq; l++) printf(l ? ",%d" : "%d", s->qcur[l]);
+        if (s->cfg.adapt)
+            printf(" (adaptive: p%d of last %d bursts, recomputed %d times)", s->cfg.pct, s->cfg.window, s->nadapt);
+        else
+            printf(" (fixed)");
+        printf(" | allotment %s\n", s->cfg.allot ? "on" : "off");
+    }
     if (m->checks_passed == m->checks_total)
         printf("Checks: all %d passed\n", m->checks_total);
     else
@@ -75,15 +87,29 @@ void print_summary(const Sim *s, const Metrics *m)
 /* Header and one row per policy for the --algo=ALL comparison table. */
 void print_compare_header(void)
 {
-    printf("%-8s %8s %8s %8s %8s %6s %6s %5s %7s %6s %7s\n",
-           "Policy", "AvgWait", "AvgTAT", "AvgResp", "MaxWait", "Util%", "Thru", "CS", "Starved", "Jain", "Checks");
+    printf("%-8s %8s %8s %8s %8s %6s %6s %5s %7s %6s %6s %7s\n",
+           "Policy", "AvgWait", "AvgTAT", "AvgResp", "MaxWait", "Util%", "Thru", "CS", "Starved", "Jain", "JainW", "Checks");
 }
 
 void print_compare_row(const char *label, const Metrics *m)
 {
-    printf("%-8s %8.2f %8.2f %8.2f %8d %6.1f %6.2f %5d %7d %6.3f %4d/%d\n",
+    printf("%-8s %8.2f %8.2f %8.2f %8d %6.1f %6.2f %5d %7d %6.3f %6.3f %4d/%d\n",
            label, m->avg_wait, m->avg_tat, m->avg_resp, m->max_wait, m->util, m->thru,
-           m->nswitch, m->starved, m->jain, m->checks_passed, m->checks_total);
+           m->nswitch, m->starved, m->jain, m->jain_w, m->checks_passed, m->checks_total);
+}
+
+/* Summary CSV columns. checks_ok is 1 when every invariant check passed. */
+void csv_summary_header(FILE *f)
+{
+    fprintf(f, "policy,avg_wait,avg_tat,avg_resp,max_wait,util,throughput,switches,preemptions,"
+               "starved,jain,jain_w,makespan,switch_time,checks_ok\n");
+}
+
+void csv_summary_row(FILE *f, const char *policy, const Metrics *m)
+{
+    fprintf(f, "%s,%.3f,%.3f,%.3f,%d,%.2f,%.3f,%d,%d,%d,%.4f,%.4f,%d,%d,%d\n", policy, m->avg_wait,
+            m->avg_tat, m->avg_resp, m->max_wait, m->util, m->thru, m->nswitch, m->npreempt, m->starved,
+            m->jain, m->jain_w, m->makespan, m->sw, m->checks_passed == m->checks_total);
 }
 
 /* Writes <prefix>_procs.csv, <prefix>_gantt.csv and appends to <prefix>_summary.csv. */
@@ -109,15 +135,22 @@ int write_csv(const char *prefix, const Sim *s, const Metrics *m)
         fprintf(f, "%d,%d,%d\n", s->gantt[i].start, s->gantt[i].end, s->gantt[i].pid);
     fclose(f);
 
+    /* AW-MLFQ only: every change of a queue's quantum (starting values at t=0). */
+    if (s->pol == &POL_AWMLFQ) {
+        snprintf(path, sizeof path, "%s_%s_quanta.csv", prefix, s->pol->name);
+        if (!(f = fopen(path, "w"))) return -1;
+        fprintf(f, "time,queue,quantum\n");
+        for (int i = 0; i < s->nqtrace; i++)
+            fprintf(f, "%d,%d,%d\n", s->qtrace[i].time, s->qtrace[i].level, s->qtrace[i].quantum);
+        fclose(f);
+    }
+
     snprintf(path, sizeof path, "%s_summary.csv", prefix);
     int fresh = (f = fopen(path, "r")) == NULL;
     if (f) fclose(f);
     if (!(f = fopen(path, "a"))) return -1;
-    if (fresh)
-        fprintf(f, "policy,avg_wait,avg_tat,avg_resp,max_wait,util,throughput,switches,preemptions,starved,jain,checks_ok\n");
-    fprintf(f, "%s,%.3f,%.3f,%.3f,%d,%.2f,%.3f,%d,%d,%d,%.4f,%d\n", s->pol->name, m->avg_wait, m->avg_tat,
-            m->avg_resp, m->max_wait, m->util, m->thru, m->nswitch, m->npreempt, m->starved, m->jain,
-            m->checks_passed == m->checks_total);
+    if (fresh) csv_summary_header(f);
+    csv_summary_row(f, s->pol->name, m);
     fclose(f);
     return 0;
 }

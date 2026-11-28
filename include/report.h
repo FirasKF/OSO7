@@ -2,13 +2,16 @@
 #ifndef REPORT_H
 #define REPORT_H
 
+#include <stdio.h>
 #include "sim.h"
 
 /* Results of one simulation run (all times in simulated time units). */
 typedef struct {
     int n, makespan, busy, idle, sw, nswitch, npreempt;  /* sw = time spent switching */
     double avg_wait, avg_tat, avg_resp;
-    double util, thru, jain;         /* CPU util %, jobs per 100 units, Jain's index */
+    double util, thru;               /* CPU util %, jobs per 100 units */
+    double jain;                     /* Jain's index over CPU / turnaround */
+    double jain_w;                   /* Jain's index over CPU / (CPU + waiting) */
     int max_wait, starved;           /* longest single wait; processes over --starve */
     int checks_passed, checks_total; /* conservation / validity checks */
     char failed[256];                /* names of failed checks, comma separated */
@@ -24,5 +27,9 @@ void print_summary(const Sim *s, const Metrics *m);   /* single-policy summary *
 void print_compare_header(void);                      /* --algo=ALL table */
 void print_compare_row(const char *label, const Metrics *m);
 int  write_csv(const char *prefix, const Sim *s, const Metrics *m);  /* 0 on success */
+
+/* One summary line per run in CSV form (used by --format=csv and write_csv). */
+void csv_summary_header(FILE *f);
+void csv_summary_row(FILE *f, const char *policy, const Metrics *m);
 
 #endif

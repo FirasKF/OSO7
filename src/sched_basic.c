@@ -49,12 +49,12 @@ static int rr_quantum(const Sim *s, const Proc *p)
     return s->cfg.quantum;
 }
 
-/* Hook order: name, cmp, preempts, quantum, enqueue, burst_done, boost, before_pick.
+/* Hook order: name, cmp, preempts, quantum, enqueue, burst_done, boost, before_pick, init.
  * NULL quantum = run to the end of the burst; NULL preempts = non-preemptive. */
-const Policy POL_FCFS = { "FCFS", fifo_cmp, NULL, NULL, NULL, NULL, NULL, NULL };
-const Policy POL_SRTF = { "SRTF", srtf_cmp, srtf_preempts, NULL, NULL, NULL, NULL, NULL };
-const Policy POL_RR   = { "RR",   fifo_cmp, NULL, rr_quantum, NULL, NULL, NULL, NULL };
-const Policy POL_PRIO = { "PRIO", prio_cmp, prio_preempts, NULL, NULL, NULL, NULL, NULL };
+const Policy POL_FCFS = { "FCFS", fifo_cmp, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+const Policy POL_SRTF = { "SRTF", srtf_cmp, srtf_preempts, NULL, NULL, NULL, NULL, NULL, NULL };
+const Policy POL_RR   = { "RR",   fifo_cmp, NULL, rr_quantum, NULL, NULL, NULL, NULL, NULL };
+const Policy POL_PRIO = { "PRIO", prio_cmp, prio_preempts, NULL, NULL, NULL, NULL, NULL, NULL };
 
 /* Looks up a policy by its command-line name; NULL if unknown. */
 const Policy *policy_by_name(const char *name)

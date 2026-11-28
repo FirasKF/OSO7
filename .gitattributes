@@ -1,0 +1,9 @@
+# Keep LF line endings everywhere so the shell scripts run on Linux/WSL even
+# when the repository is checked out on Windows.
+* text=auto eol=lf
+*.png binary
+*.pdf binary
+*.docx binary
+*.zip binary
+# Report sources are not part of the source-code ZIP (make dist).
+report/ export-ignore

@@ -251,6 +251,176 @@ static void test_generator_repeatable(void)
     free(b);
 }
 
+/* ---------- Phase 3: adaptive quantum ---------- */
+
+static void test_percentile(void)
+{
+    int v[] = { 5, 1, 4, 2, 3 }, w[20];
+    for (int i = 0; i < 20; i++) w[i] = 20 - i;               /* 20..1, unsorted */
+    EXPECT(percentile(v, 5, 80) == 4, "p80 of 1..5 = %d, expected 4", percentile(v, 5, 80));
+    EXPECT(percentile(v, 5, 100) == 5 && percentile(v, 5, 1) == 1, "p100 = max and p1 = min");
+    EXPECT(percentile(w, 20, 80) == 16, "p80 of 1..20 = %d, expected 16", percentile(w, 20, 80));
+    EXPECT(v[0] == 5 && v[1] == 1, "percentile must not reorder its input");
+}
+
+/* n jobs that all arrive at 0 with one CPU burst of the given length. */
+static void same_jobs(char *text, int n, int burst)
+{
+    int len = 0;
+    for (int i = 0; i < n; i++) len += sprintf(text + len, "%d 0 0 %d\n", i + 1, burst);
+}
+
+static void test_adaptive_grows(void)
+{
+    char text[1024];
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.aging = c.boost = 0;
+    same_jobs(text, 10, 20);       /* 10 bursts of 20 start in queue 0 */
+    run(&s, &m, text, &POL_AWMLFQ, c);
+    EXPECT(s.qcur[0] == 8 && s.nadapt == 1, "q0 should grow to its 2q limit 8 (got %d, %d updates)", s.qcur[0], s.nadapt);
+    EXPECT(s.qcur[1] == 8 && s.qcur[2] == 16, "q1, q2 should not change yet");
+    sim_free(&s);
+
+    c.adapt = 0;
+    run(&s, &m, text, &POL_AWMLFQ, c);
+    EXPECT(s.qcur[0] == 4 && s.nadapt == 0, "--adapt=off keeps q0 = 4");
+    sim_free(&s);
+}
+
+static void test_adaptive_limits_and_period(void)
+{
+    char text[1024];
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.aging = c.boost = 0;
+    same_jobs(text, 12, 1);        /* very short bursts: p80 = 1 */
+    run(&s, &m, text, &POL_AWMLFQ, c);
+    EXPECT(s.qcur[0] == 4 && s.nadapt == 1, "q0 must not drop below its base 4 (got %d)", s.qcur[0]);
+    sim_free(&s);
+
+    same_jobs(text, 9, 20);        /* only 9 bursts: no recompute yet */
+    run(&s, &m, text, &POL_AWMLFQ, c);
+    EXPECT(s.qcur[0] == 4 && s.nadapt == 0, "quantum is recomputed every 10 bursts, not 9");
+    sim_free(&s);
+
+    c.every = 3;                   /* --every=3: recomputed after 3, 6, 9 */
+    run(&s, &m, text, &POL_AWMLFQ, c);
+    EXPECT(s.nadapt == 3 && s.qcur[0] == 8, "--every=3 gives 3 recomputes (got %d)", s.nadapt);
+    EXPECT(s.nqtrace == 4, "trace = 3 start values + 1 change (got %d)", s.nqtrace);
+    sim_free(&s);
+}
+
+/* ---------- Phase 3: gaming the classifier ---------- */
+
+/* P1 runs 3, blocks 1, repeatedly: it never uses a full quantum, so without
+ * the allotment rule it stays in queue 0. P2 is an honest CPU-bound job and
+ * P3 an honest interactive one. */
+static void test_gaming(void)
+{
+    const char *w = "1 0 0 3 1 3 1 3 1 3 1 3 1 3 1 3 1 3 1 3 1 3\n2 0 0 40\n3 2 0 2 5 2 5 2\n";
+    Sim s; Metrics m;
+    Config c = default_config();   /* cs = 1, as in the original report */
+    c.adapt = 0;
+    c.allot = 0;
+    run(&s, &m, w, &POL_AWMLFQ, c);
+    int off_p1 = find(&s, 1)->finish, off_p2 = find(&s, 2)->max_wait, off_p3 = find(&s, 3)->finish;
+    EXPECT(off_p1 == 60 && off_p2 == 52, "without allotment the gamer finishes at 60 (got %d), P2 waits 52 (got %d)",
+           off_p1, off_p2);
+    EXPECT(find(&s, 1)->level == 0, "without allotment the gamer stays in queue 0");
+    sim_free(&s);
+
+    c.allot = 1;
+    run(&s, &m, w, &POL_AWMLFQ, c);
+    printf("  gaming: gamer finish %d -> %d, honest CPU job max wait %d -> %d, interactive finish %d -> %d\n",
+           off_p1, find(&s, 1)->finish, off_p2, find(&s, 2)->max_wait, off_p3, find(&s, 3)->finish);
+    EXPECT(find(&s, 1)->finish > off_p1, "allotment should slow the gamer down");
+    EXPECT(find(&s, 2)->max_wait < off_p2, "allotment should cut the honest job's longest wait");
+    EXPECT(find(&s, 3)->finish <= off_p3, "allotment must not hurt the interactive job");
+    EXPECT(find(&s, 1)->level == 2, "the gamer should end in the bottom queue (got %d)", find(&s, 1)->level);
+    sim_free(&s);
+}
+
+/* Honest workloads: interactive jobs block longer than they run, so the
+ * allotment rule should never change their schedule. */
+static void test_allotment_neutral(void)
+{
+    const char *types[] = { "io", "mixed", "phase" };
+    int same = 1;
+    for (int t = 0; t < 3; t++)
+        for (unsigned long long seed = 1; seed <= 3; seed++) {
+            Proc *p;
+            int n;
+            workload_generate(types[t], 30, seed, &p, &n);
+            Config on = default_config(), off = default_config();
+            off.allot = 0;
+            Sim a, b; Metrics ma, mb;
+            sim_run(&a, p, n, &on, &POL_AWMLFQ);
+            sim_run(&b, p, n, &off, &POL_AWMLFQ);
+            metrics_compute(&a, &ma);
+            metrics_compute(&b, &mb);
+            if (ma.avg_wait != mb.avg_wait || ma.makespan != mb.makespan) same = 0;
+            sim_free(&a);
+            sim_free(&b);
+            free(p);
+        }
+    EXPECT(same, "allotment changed the schedule of an honest generated workload");
+}
+
+/* ---------- boundary cases ---------- */
+
+static void test_simultaneous_arrivals(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "2 0 0 5\n1 0 0 3\n", &POL_FCFS, cfg0());     /* file order 2, 1 */
+    EXPECT(find(&s, 1)->finish == 3 && find(&s, 2)->finish == 8, "same arrival time: lower PID first");
+    sim_free(&s);
+}
+
+static void test_arrival_during_switch(void)
+{
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.cs = 2;
+    /* Switch to P1 runs 0-2. P3 (1 unit) arrives at 1 but cannot interrupt the
+     * switch; at 2 SRTF preempts P1 before it runs, switches 2-4, runs P3 4-5. */
+    run(&s, &m, "1 0 0 5\n2 0 0 5\n3 1 0 1\n", &POL_SRTF, c);
+    EXPECT(find(&s, 3)->first_run == 4 && find(&s, 3)->finish == 5, "P3 runs 4-5 (got first %d, finish %d)",
+           find(&s, 3)->first_run, find(&s, 3)->finish);
+    EXPECT(m.npreempt == 1 && m.sw == 2 * m.nswitch, "one preemption, switch time = 2 x switches");
+    sim_free(&s);
+}
+
+static void test_rr_large_quantum_is_fcfs(void)
+{
+    Proc *p;
+    int n;
+    workload_generate("mixed", 30, 7, &p, &n);
+    Config c = default_config();
+    c.quantum = 1000;              /* longer than any burst */
+    Sim a, b; Metrics ma, mb;
+    sim_run(&a, p, n, &c, &POL_RR);
+    sim_run(&b, p, n, &c, &POL_FCFS);
+    metrics_compute(&a, &ma);
+    metrics_compute(&b, &mb);
+    EXPECT(ma.avg_wait == mb.avg_wait && ma.makespan == mb.makespan, "RR with a huge quantum should equal FCFS");
+    sim_free(&a);
+    sim_free(&b);
+    free(p);
+}
+
+static void test_single_and_serial(void)
+{
+    Sim s; Metrics m;
+    const Policy *pols[] = { &POL_FCFS, &POL_SRTF, &POL_RR, &POL_PRIO, &POL_AWMLFQ };
+    for (int k = 0; k < 5; k++) {   /* one process: every policy gives the same answer */
+        run(&s, &m, "1 3 0 6 2 6\n", pols[k], cfg0());
+        EXPECT(find(&s, 1)->finish == 17 && m.avg_wait == 0, "%s single process finish %d", pols[k]->name,
+               find(&s, 1)->finish);
+        sim_free(&s);
+    }
+}
+
 int main(void)
 {
     test_fcfs_convoy();
@@ -266,6 +436,15 @@ int main(void)
     test_starvation_stream();
     test_bad_input();
     test_generator_repeatable();
+    test_percentile();
+    test_adaptive_grows();
+    test_adaptive_limits_and_period();
+    test_gaming();
+    test_allotment_neutral();
+    test_simultaneous_arrivals();
+    test_arrival_during_switch();
+    test_rr_large_quantum_is_fcfs();
+    test_single_and_serial();
     test_invariant_sweep();
     printf("%d checks passed, %d failed\n", passed, failed);
     return failed != 0;

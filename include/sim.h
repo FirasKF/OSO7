@@ -1,8 +1,11 @@
+/* sim.h - core types: process (PCB), configuration, events, the policy
+ * interface and the simulation state shared by the engine and policies. */
 #ifndef SIM_H
 #define SIM_H
 
 #define MAX_BURSTS 64
 #define MAX_QUEUES 8
+#define MAX_WINDOW 64                /* largest adaptive-quantum history window */
 
 typedef enum { ST_NEW, ST_READY, ST_RUNNING, ST_WAITING, ST_DONE } State;
 
@@ -22,6 +25,9 @@ typedef struct {
     int level;                       /* AW-MLFQ queue */
     double tau;                      /* AW-MLFQ burst estimate (EWMA) */
     int age_since;
+    int burst_level;                 /* AW-MLFQ queue the current CPU burst started in */
+    int allot_used;                  /* AW-MLFQ: CPU minus blocked time at this level */
+    int mark_run, mark_io;           /* t_run / t_io when allot_used was last updated */
 
     int t_ready, t_run, t_io;        /* time spent in each state */
     int first_run, finish;
@@ -35,10 +41,14 @@ typedef struct {
     int nq, q[MAX_QUEUES];           /* AW-MLFQ queue quanta */
     double alpha;                    /* EWMA weight of the newest burst */
     int aging, boost;                /* AW-MLFQ intervals, 0 = off */
+    int adapt;                       /* AW-MLFQ adaptive quantum on/off */
+    int pct, window, every;          /* adaptive quantum: percentile, history size, recompute period */
+    int allot;                       /* AW-MLFQ anti-gaming allotment on/off */
     int starve;                      /* starvation threshold for reporting */
 } Config;
 
 typedef struct { int start, end, pid; } Slice;   /* pid -1 = idle, -2 = switch */
+typedef struct { int time, level, quantum; } QChange;   /* adaptive quantum trace */
 
 enum { CPU_IDLE, CPU_SWITCH, CPU_RUN };
 
@@ -62,6 +72,7 @@ typedef struct {
     void (*burst_done)(Sim *s, Proc *p);
     void (*boost)(Sim *s);
     void (*before_pick)(Sim *s);
+    void (*init)(Sim *s);                                          /* once, before the first event */
 } Policy;
 
 struct Sim {
@@ -85,6 +96,15 @@ struct Sim {
     Slice *gantt;
     int ngantt, capgantt;
     int errors;                      /* invalid state transitions */
+
+    /* AW-MLFQ adaptive quantum state: current quanta, their limits, and a
+     * ring buffer of recent completed burst lengths per queue. */
+    int qcur[MAX_QUEUES], qmin[MAX_QUEUES], qmax[MAX_QUEUES];
+    int hist[MAX_QUEUES][MAX_WINDOW];
+    int hist_n[MAX_QUEUES], hist_pos[MAX_QUEUES], since_adapt[MAX_QUEUES];
+    int nadapt;                      /* how many times a quantum was recomputed */
+    QChange *qtrace;                 /* every change of a queue's quantum */
+    int nqtrace, capqtrace;
 };
 
 int  sim_run(Sim *s, const Proc *procs, int n, const Config *cfg, const Policy *pol);
@@ -92,6 +112,9 @@ void sim_free(Sim *s);
 int  sim_remaining(const Sim *s, const Proc *p);
 int  seq_cmp(const Proc *a, const Proc *b);
 Config default_config(void);
+
+/* Nearest-rank percentile of v[0..n-1] (pct in 1..100); v is not modified. */
+int  percentile(const int *v, int n, int pct);
 
 extern const Policy POL_FCFS, POL_SRTF, POL_RR, POL_PRIO, POL_AWMLFQ;
 const Policy *policy_by_name(const char *name);

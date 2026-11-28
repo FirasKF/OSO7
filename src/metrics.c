@@ -32,7 +32,7 @@ void metrics_compute(const Sim *s, Metrics *m)
     m->nswitch = s->nswitch;
     m->npreempt = s->npreempt;
 
-    double sw = 0, st = 0, sr = 0, jx = 0, jx2 = 0;
+    double sw = 0, st = 0, sr = 0, jx = 0, jx2 = 0, jy = 0, jy2 = 0;
     int all_done = 1, service_ok = 1, time_ok = 1, order_ok = 1;
     long total_cpu = 0;
 
@@ -57,6 +57,11 @@ void metrics_compute(const Sim *s, Metrics *m)
         double x = tat > 0 ? (double)cpu / tat : 1.0;   /* share of its lifetime spent running */
         jx += x;
         jx2 += x * x;
+        /* Same idea without I/O time: how much of the time it wanted the CPU
+         * it actually got it. Isolates the scheduler from I/O-heavy jobs. */
+        double y = cpu + p->t_ready > 0 ? (double)cpu / (cpu + p->t_ready) : 1.0;
+        jy += y;
+        jy2 += y * y;
     }
 
     /* The Gantt slices must cover 0..makespan with no gaps or overlaps. */
@@ -80,4 +85,5 @@ void metrics_compute(const Sim *s, Metrics *m)
     m->thru = m->makespan ? 100.0 * s->n / m->makespan : 0;   /* per 100 time units */
     /* Jain's index = (sum x)^2 / (n * sum x^2): 1 = perfectly equal, 1/n = worst. */
     m->jain = jx2 > 0 ? jx * jx / (s->n * jx2) : 1.0;
+    m->jain_w = jy2 > 0 ? jy * jy / (s->n * jy2) : 1.0;
 }
