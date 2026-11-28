@@ -1,5 +1,12 @@
+# build output
 sched
 test_sched
 *.exe
 *.o
-results/*.csv
+__pycache__/
+*.pyc
+# scratch output (traces drawn by charts.py, ad-hoc --csv runs)
+results/trace/
+results/w*_*.csv
+# submission archive is built by `make dist`
+OS07-scheduler.zip
