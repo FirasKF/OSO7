@@ -1,0 +1,7 @@
+{
+  "name": "os07-report",
+  "private": true,
+  "description": "Builds the OS07 final report (docx) from build_report.js",
+  "scripts": { "build": "node diagrams.js && sh render.sh && node build_report.js" },
+  "dependencies": { "docx": "^9.5.0" }
+}

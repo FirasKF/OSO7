@@ -75,7 +75,7 @@ def write_csv(name, header, rows):
     os.makedirs(RESULTS, exist_ok=True)
     path = os.path.join(RESULTS, name)
     with open(path, "w", newline="") as f:
-        w = csv.writer(f)
+        w = csv.writer(f, lineterminator="\n")
         w.writerow(header)
         w.writerows(rows)
     print(f"  wrote {os.path.relpath(path, ROOT)}")

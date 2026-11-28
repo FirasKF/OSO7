@@ -10,3 +10,5 @@ results/trace/
 results/w*_*.csv
 # submission archive is built by `make dist`
 OS07-scheduler.zip
+node_modules/
+report/figures/*.size

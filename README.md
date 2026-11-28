@@ -219,4 +219,8 @@ configs/   default.conf, phase2_fixed.conf, stress.conf, gaming.conf
 workloads/ input files
 results/   experiment CSVs and figures
 docs/      Phase 2 screenshots
+report/    final report: build_report.js (docx), diagrams.js + render.sh (figures),
+           export_pdf.ps1 (PDF through Word); not included in the source ZIP
 ```
+
+The submission ZIP is built from the committed files with `make dist` (`OS07-scheduler.zip`).
