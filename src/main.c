@@ -4,8 +4,8 @@
  * Reads options (from the command line and optional --config files),
  * loads or generates the workload, runs one policy (or all five on the same
  * input with --algo=ALL) and prints the results as text or CSV.
- * Exit code: 0 = success, 1 = bad input or options, 2 = a run failed an
- * invariant check.
+ * Exit code: 0 = success, 1 = bad input or options, or an output file could
+ * not be written, 2 = a run failed an invariant check.
  */
 #include <errno.h>
 #include <limits.h>
@@ -170,15 +170,8 @@ static int apply(const char *a, Opts *o)
  * The file text is kept in memory because string options point into it. */
 static int load_config(const char *path, Opts *o)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) { fprintf(stderr, "error: cannot open config '%s'\n", path); return 1; }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    char *text = malloc(size + 1);
-    size_t got = fread(text, 1, size, f);
-    text[got] = '\0';
-    fclose(f);
+    char *text = read_text_file(path);
+    if (!text) { fprintf(stderr, "error: cannot read config '%s' as a text file\n", path); return 1; }
 
     int lineno = 0, rc = 0;
     o->depth++;
@@ -223,7 +216,8 @@ static int validate(const Opts *o)
         fprintf(stderr, "error: use either --input or --gen, not both\n");
         return 0;
     }
-    if (c->quantum <= 0 || c->cs < 0 || c->nq < 1 || c->alpha < 0 || c->alpha > 1 || o->n <= 0 || o->n > MAX_N) {
+    /* !(...) rather than < and >: every comparison with NaN is false */
+    if (c->quantum <= 0 || c->cs < 0 || c->nq < 1 || !(c->alpha >= 0 && c->alpha <= 1) || o->n <= 0 || o->n > MAX_N) {
         fprintf(stderr, "error: invalid option value (quantum > 0, cs >= 0, 0 <= alpha <= 1, 0 < n <= %d)\n", MAX_N);
         return 0;
     }
@@ -231,12 +225,19 @@ static int validate(const Opts *o)
         fprintf(stderr, "error: aging, boost, starve and gantt must be >= 0\n");
         return 0;
     }
+    if (c->quantum > MAX_VALUE || c->cs > MAX_VALUE || c->aging > MAX_VALUE || c->boost > MAX_VALUE) {
+        fprintf(stderr, "error: quantum, cs, aging and boost must be at most %d\n", MAX_VALUE);
+        return 0;
+    }
     if (c->pct < 1 || c->pct > 100 || c->window < 1 || c->window > MAX_WINDOW || c->every < 1) {
         fprintf(stderr, "error: need 1 <= pct <= 100, 1 <= window <= %d, every >= 1\n", MAX_WINDOW);
         return 0;
     }
     for (int i = 0; i < c->nq; i++)
-        if (c->q[i] <= 0) { fprintf(stderr, "error: queue quanta must be positive\n"); return 0; }
+        if (c->q[i] <= 0 || c->q[i] > MAX_VALUE) {
+            fprintf(stderr, "error: queue quanta must be between 1 and %d\n", MAX_VALUE);
+            return 0;
+        }
     return 1;
 }
 
@@ -280,8 +281,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "error: unknown workload type '%s' (use io, cpu, mixed, stress or phase)\n", o.gen);
         return 1;
     }
-    if (o.save && workload_save(o.save, procs, np) != 0)
-        fprintf(stderr, "warning: could not save workload to %s\n", o.save);
+    if (o.save && workload_save(o.save, procs, np) != 0) {
+        fprintf(stderr, "error: could not save workload to '%s'\n", o.save);
+        free(procs);
+        return 1;
+    }
 
     if (o.csv_out) {
         csv_summary_header(stdout);
@@ -299,7 +303,14 @@ int main(int argc, char **argv)
     int failed = 0;
     for (int i = first; i <= last; i++) {
         Sim s;
-        if (sim_run(&s, procs, np, cfg, all[i]) != 0) failed = 1;
+        int rc = sim_run(&s, procs, np, cfg, all[i]);
+        if (rc == SIM_TOO_LONG) {
+            fprintf(stderr, "error: %s: simulated time passed the limit of %d units\n", all[i]->name, MAX_TIME);
+            sim_free(&s);
+            free(procs);
+            return 1;
+        }
+        if (rc != 0) failed = 1;
         metrics_compute(&s, &ms[i]);
         if (ms[i].checks_passed != ms[i].checks_total) failed = 1;
         if (o.csv_out) {
@@ -310,9 +321,13 @@ int main(int argc, char **argv)
             if (o.table) print_procs(&s);
             print_summary(&s, &ms[i]);
         }
-        if (o.csv && write_csv(o.csv, &s, &ms[i]) != 0)
-            fprintf(stderr, "warning: could not write CSV with prefix %s\n", o.csv);
+        int csv_failed = o.csv && write_csv(o.csv, &s, &ms[i]) != 0;
         sim_free(&s);
+        if (csv_failed) {
+            fprintf(stderr, "error: could not write CSV files with prefix '%s'\n", o.csv);
+            free(procs);
+            return 1;
+        }
     }
 
     if (!o.csv_out && first != last) {

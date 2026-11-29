@@ -7,6 +7,12 @@
 #define MAX_QUEUES 8
 #define MAX_WINDOW 64                /* largest adaptive-quantum history window */
 
+/* Input limits. Every duration (bursts, quanta, intervals, switch cost) is at
+ * most MAX_VALUE, arrivals are at most MAX_TIME, and a run stops when the
+ * clock passes MAX_TIME, so "now + duration" can never overflow an int. */
+#define MAX_VALUE 1000000
+#define MAX_TIME  1000000000
+
 typedef enum { ST_NEW, ST_READY, ST_RUNNING, ST_WAITING, ST_DONE } State;
 
 typedef struct {
@@ -107,6 +113,8 @@ struct Sim {
     int nqtrace, capqtrace;
 };
 
+#define SIM_STUCK    (-1)            /* event queue empty before all processes finished */
+#define SIM_TOO_LONG (-2)            /* simulated time passed MAX_TIME */
 int  sim_run(Sim *s, const Proc *procs, int n, const Config *cfg, const Policy *pol);
 void sim_free(Sim *s);
 int  sim_remaining(const Sim *s, const Proc *p);

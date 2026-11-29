@@ -34,7 +34,7 @@ void metrics_compute(const Sim *s, Metrics *m)
 
     double sw = 0, st = 0, sr = 0, jx = 0, jx2 = 0, jy = 0, jy2 = 0;
     int all_done = 1, service_ok = 1, time_ok = 1, order_ok = 1;
-    long total_cpu = 0;
+    long long total_cpu = 0;
 
     /* Per-process pass: sums for the averages plus per-process checks. */
     for (int i = 0; i < s->n; i++) {

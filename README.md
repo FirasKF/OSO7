@@ -40,7 +40,7 @@ C library's `rand()`, and the Phase 2 numbers, first produced on Linux, reproduc
 
 ```
 make            # builds ./sched
-make test       # unit tests (84 checks) + command-line tests (42 checks)
+make test       # unit tests (120 checks) + command-line tests (62 checks)
 ```
 
 Without make: `gcc -std=c99 -O2 -Iinclude -o sched src/*.c`
@@ -97,8 +97,10 @@ Options are applied left to right, so a flag after `--config` overrides the file
 | `--format=text\|csv` | normal report, or only one CSV summary line per policy on stdout | text |
 
 Numbers must be whole and in range, on/off options accept only `on`/`off`, and unknown options
-are rejected. Exit code: 0 = success, 1 = bad option or input (with a message on stderr),
-2 = a run failed an invariant check.
+are rejected. Times given as options (quanta, switch cost, aging, boost) are at most 1,000,000, and a
+run stops with an error if simulated time passes 1,000,000,000. Exit code: 0 = success, 1 = bad option
+or input, or an output file that could not be written (with a message on stderr), 2 = a run failed an
+invariant check.
 
 ## Workload format
 
@@ -110,9 +112,10 @@ One process per line, `#` starts a comment:
 2 1 1 2 6 2 6 2
 ```
 
-Bursts alternate CPU and I/O and must start and end with CPU (so the count is odd, up to 64).
+Bursts alternate CPU and I/O and must start and end with CPU (so the count is odd, up to 63).
 Lower priority number = more important. PIDs must be unique and positive, arrival and priority
-non-negative, bursts positive. Errors are reported with their line number.
+non-negative, bursts positive. Arrivals are at most 1,000,000,000 and every other number at most
+1,000,000. Errors are reported with their line number.
 
 | File | Contents |
 |---|---|
@@ -142,7 +145,8 @@ bursts halfway through, 90% load).
 5. **Allotment (anti-gaming).** CPU used at a level minus time spent blocked is tracked across
    bursts. When it reaches the level's quantum the process is demoted, and while it is positive,
    returning from I/O cannot move the process up. Real interactive jobs block longer than they run,
-   so they are not affected; a job that blocks just before its quantum ends is.
+   so they are not affected; a job that blocks just before its quantum ends is. (On the 50 workloads of
+   the experiments the rule changes no schedule with fixed quanta, and one with adaptive quanta.)
 6. **Aging and boost.** Every 50 units of waiting lift a process one queue; every 200 units all
    processes return to queue 0.
 
@@ -171,14 +175,17 @@ bursts halfway through, 90% load).
 
 `make test` runs:
 
-- `tests/test_sched.c` (84 checks): textbook examples worked by hand (FCFS convoy, RR, SRTF,
+- `tests/test_sched.c` (120 checks): textbook examples worked by hand (FCFS convoy, RR, SRTF,
   priority preemption), I/O and switch cost, serial vs parallel I/O, idle gaps, AW-MLFQ demotion,
   retained quantum, classification, adaptive quantum (percentile, limits, recompute period),
-  the gaming case, allotment neutrality on honest workloads, simultaneous arrivals, arrivals during
-  a context switch, RR with a huge quantum equal to FCFS, single processes, a starvation stream,
-  invalid input files, generator repeatability, and an invariant sweep over 750 generated runs.
-- `tests/cli_tests.sh` (42 checks): valid runs, config files, CSV output, and every kind of bad
-  option or file, each of which must exit 1 with a message.
+  the gaming case, the allotment rule on and off over 50 generated workloads, aging and boost each on
+  its own, ties, a burst equal to its quantum, the serial device queue, simultaneous arrivals, arrivals
+  during a context switch, RR with a huge quantum equal to FCFS, single processes, a starvation stream,
+  invalid input files, the largest accepted inputs, the time limit, generator repeatability, a run of
+  1000 processes, and an invariant sweep over 750 generated runs.
+- `tests/cli_tests.sh` (62 checks): valid runs, config files, CSV output, and every kind of bad
+  option or file (including out-of-range values and output that cannot be written), each of which
+  must exit 1 with a message.
 
 ## Experiments and figures
 

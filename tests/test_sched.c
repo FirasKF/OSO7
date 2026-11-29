@@ -189,8 +189,15 @@ static void test_bad_input(void)
         "1 0 0 5x\n",           /* not a number */
         "1 0 0 0\n",            /* zero burst */
         "# only a comment\n",   /* empty */
+        "1 0\n",                /* missing fields */
+        "0 0 0 5\n",            /* pid not positive */
+        "1 0 -1 5\n",           /* negative priority */
+        "1 0 0 1000001\n",      /* burst just over MAX_VALUE */
+        "1 0 0 99999999999\n",  /* does not even fit in an int */
+        "9999999999 0 0 5\n",   /* pid out of range */
+        "1 1000000001 0 5\n",   /* arrival after MAX_TIME */
     };
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++) {
         Proc *p;
         int n;
         char err[256] = "";
@@ -203,6 +210,51 @@ static void test_bad_input(void)
     char err[256];
     EXPECT(workload_parse("# comment\n\n1 0 2 3 4 5  # trailing\r\n", &p, &n, err, sizeof err) == 0 && n == 1
            && p[0].nbursts == 3, "valid input with comments and CRLF should parse");
+    free(p);
+}
+
+/* Largest accepted inputs: MAX_TIME / MAX_VALUE in a field, MAX_BURSTS - 1 bursts on a line. */
+static void test_input_limits(void)
+{
+    Proc *p;
+    int n;
+    char err[256], text[512];
+    EXPECT(workload_parse("1 1000000 1000000 1000000\n", &p, &n, err, sizeof err) == 0 && p[0].bursts[0] == MAX_VALUE,
+           "values equal to the limits should be accepted");
+    free(p);
+
+    int len = sprintf(text, "1 0 0");
+    for (int i = 0; i < MAX_BURSTS - 1; i++) len += sprintf(text + len, " 1");
+    EXPECT(workload_parse(text, &p, &n, err, sizeof err) == 0 && p[0].nbursts == MAX_BURSTS - 1,
+           "%d bursts should be accepted", MAX_BURSTS - 1);
+    free(p);
+    sprintf(text + len, " 1 1");
+    EXPECT(workload_parse(text, &p, &n, err, sizeof err) != 0, "%d bursts should be rejected", MAX_BURSTS + 1);
+}
+
+/* A run may last exactly MAX_TIME; one unit more must stop with an error
+ * instead of overflowing the clock. */
+static void test_time_limit(void)
+{
+    int n = MAX_TIME / MAX_VALUE;
+    Proc *p = calloc(n, sizeof(Proc));
+    for (int i = 0; i < n; i++) {
+        p[i].pid = i + 1;
+        p[i].nbursts = 1;
+        p[i].bursts[0] = MAX_VALUE;
+    }
+    Config c = cfg0();
+    Sim s; Metrics m;
+    int rc = sim_run(&s, p, n, &c, &POL_FCFS);
+    metrics_compute(&s, &m);
+    EXPECT(rc == 0 && m.makespan == MAX_TIME && m.checks_passed == m.checks_total,
+           "a run of exactly MAX_TIME should finish (rc %d, makespan %d)", rc, m.makespan);
+    sim_free(&s);
+
+    for (int i = 0; i < n; i++) p[i].arrival = 1;   /* same work, one unit later */
+    rc = sim_run(&s, p, n, &c, &POL_FCFS);
+    EXPECT(rc == SIM_TOO_LONG, "a run of MAX_TIME + 1 should return SIM_TOO_LONG, got %d", rc);
+    sim_free(&s);
     free(p);
 }
 
@@ -341,33 +393,145 @@ static void test_gaming(void)
     sim_free(&s);
 }
 
-/* Honest workloads: interactive jobs block longer than they run, so the
- * allotment rule should never change their schedule. */
-static void test_allotment_neutral(void)
+/* Runs the 50 workloads of the comparison (5 types x seeds 1-10) with the
+ * allotment rule on and off and counts the identical schedules. */
+static int same_schedules(int adapt)
 {
-    const char *types[] = { "io", "mixed", "phase" };
-    int same = 1;
-    for (int t = 0; t < 3; t++)
-        for (unsigned long long seed = 1; seed <= 3; seed++) {
+    const char *types[] = { "cpu", "io", "mixed", "stress", "phase" };
+    int same = 0;
+    for (int t = 0; t < 5; t++)
+        for (unsigned long long seed = 1; seed <= 10; seed++) {
             Proc *p;
             int n;
-            workload_generate(types[t], 30, seed, &p, &n);
+            workload_generate(types[t], t == 3 ? 120 : 30, seed, &p, &n);
             Config on = default_config(), off = default_config();
+            on.adapt = off.adapt = adapt;
             off.allot = 0;
-            Sim a, b; Metrics ma, mb;
+            Sim a, b;
             sim_run(&a, p, n, &on, &POL_AWMLFQ);
             sim_run(&b, p, n, &off, &POL_AWMLFQ);
-            metrics_compute(&a, &ma);
-            metrics_compute(&b, &mb);
-            if (ma.avg_wait != mb.avg_wait || ma.makespan != mb.makespan) same = 0;
+            same += a.ngantt == b.ngantt && memcmp(a.gantt, b.gantt, a.ngantt * sizeof(Slice)) == 0;
             sim_free(&a);
             sim_free(&b);
             free(p);
         }
-    EXPECT(same, "allotment changed the schedule of an honest generated workload");
+    return same;
+}
+
+/* Interactive jobs block longer than they run, so the allotment rule should
+ * not touch them. With fixed quanta it changes no schedule at all. With
+ * adaptive quanta it may act on the CPU-bound half of a phase-change process
+ * (bursts of 20-60, I/O of 4-10); among these workloads that happens once. */
+static void test_allotment_neutral(void)
+{
+    int fixed = same_schedules(0), adaptive = same_schedules(1);
+    printf("  allotment on/off: identical schedules on %d/50 (fixed quanta), %d/50 (adaptive)\n", fixed, adaptive);
+    EXPECT(fixed == 50, "fixed quanta: allotment changed %d of 50 schedules", 50 - fixed);
+    EXPECT(adaptive >= 49, "adaptive quanta: allotment changed %d of 50 schedules", 50 - adaptive);
+}
+
+/* ---------- aging and boost, each on its own ---------- */
+
+/* A lone job runs 0-4 in queue 0, 4-12 in queue 1 and starts a 16-unit slice
+ * in queue 2 at 12. The boost at 20 moves it to queue 0 but it finishes that
+ * slice at 28, so its last 2 units run in queue 1 instead of queue 2. */
+static void test_boost_while_running(void)
+{
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.adapt = c.aging = 0;
+    c.boost = 20;
+    run(&s, &m, "1 0 0 30\n", &POL_AWMLFQ, c);
+    EXPECT(find(&s, 1)->finish == 30 && find(&s, 1)->level == 1, "boosted job should end in queue 1, got %d",
+           find(&s, 1)->level);
+    sim_free(&s);
+}
+
+/* The starvation stream again, with only one of the two mechanisms on, and
+ * with neither: then the long job must wait for the whole stream. */
+static void test_aging_and_boost_alone(void)
+{
+    char text[8192];
+    int len = sprintf(text, "1 0 9 100\n");
+    for (int i = 0; i < 100; i++)
+        len += sprintf(text + len, "%d %d 0 3\n", i + 2, 1 + 3 * i);
+
+    int aging[] = { 50, 0, 0 }, boost[] = { 0, 50, 0 }, wait[3];
+    for (int k = 0; k < 3; k++) {
+        Sim s; Metrics m;
+        Config c = cfg0();
+        c.aging = aging[k];
+        c.boost = boost[k];
+        run(&s, &m, text, &POL_AWMLFQ, c);
+        wait[k] = find(&s, 1)->max_wait;
+        sim_free(&s);
+    }
+    printf("  long job max wait: aging only %d, boost only %d, neither %d\n", wait[0], wait[1], wait[2]);
+    EXPECT(wait[0] <= 60, "aging alone should bound the wait (max wait %d)", wait[0]);
+    EXPECT(wait[1] <= 60, "boost alone should bound the wait (max wait %d)", wait[1]);
+    EXPECT(wait[2] >= 290, "without both the long job should starve (max wait %d)", wait[2]);
 }
 
 /* ---------- boundary cases ---------- */
+
+/* Equal remaining time (SRTF) or priority (PRIO): no preemption, FIFO order. */
+static void test_ties(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 0 0 6\n2 2 0 4\n3 2 0 4\n", &POL_SRTF, cfg0());   /* at 2 all need 4 */
+    EXPECT(find(&s, 1)->finish == 6 && find(&s, 2)->finish == 10 && find(&s, 3)->finish == 14,
+           "SRTF tie on remaining time: finish 6, 10, 14");
+    EXPECT(m.npreempt == 0, "SRTF tie should not preempt (got %d)", m.npreempt);
+    sim_free(&s);
+
+    run(&s, &m, "1 0 2 5\n2 1 2 3\n3 2 2 1\n", &POL_PRIO, cfg0());
+    EXPECT(find(&s, 1)->finish == 5 && find(&s, 2)->finish == 8 && find(&s, 3)->finish == 9,
+           "PRIO tie on priority: finish 5, 8, 9");
+    EXPECT(m.npreempt == 0, "PRIO tie should not preempt (got %d)", m.npreempt);
+    sim_free(&s);
+}
+
+/* Burst ends exactly when the quantum ends: a burst end, so no demotion. */
+static void test_burst_equals_quantum(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 0 0 4 10 4\n", &POL_AWMLFQ, cfg0());
+    EXPECT(find(&s, 1)->level == 0 && find(&s, 1)->finish == 18, "burst = quantum: stays in queue 0, finish 18 (got %d, %d)",
+           find(&s, 1)->level, find(&s, 1)->finish);
+    sim_free(&s);
+}
+
+/* Three requests on the one serial device are served in FIFO order. */
+static void test_serial_fifo(void)
+{
+    Sim s; Metrics m;
+    Config c = cfg0();
+    c.io_parallel = 0;
+    /* CPU 0-1, 1-2, 2-3; device P1 1-11, P2 11-15, P3 15-18; then one unit of CPU each */
+    run(&s, &m, "1 0 0 1 10 1\n2 0 0 1 4 1\n3 0 0 1 3 1\n", &POL_FCFS, c);
+    EXPECT(find(&s, 1)->finish == 12 && find(&s, 2)->finish == 16 && find(&s, 3)->finish == 19,
+           "serial device FIFO: finish 12, 16, 19 (got %d, %d, %d)",
+           find(&s, 1)->finish, find(&s, 2)->finish, find(&s, 3)->finish);
+    sim_free(&s);
+}
+
+/* A large overloaded run per policy: 1000 processes arriving in groups. */
+static void test_large_stress(void)
+{
+    const Policy *pols[] = { &POL_FCFS, &POL_SRTF, &POL_RR, &POL_PRIO, &POL_AWMLFQ };
+    Proc *p;
+    int n;
+    workload_generate("stress", 1000, 1, &p, &n);
+    for (int k = 0; k < 5; k++) {
+        Sim s; Metrics m;
+        Config c = default_config();
+        int rc = sim_run(&s, p, n, &c, pols[k]);
+        metrics_compute(&s, &m);
+        EXPECT(rc == 0 && m.checks_passed == m.checks_total, "%s on 1000 processes: %s", pols[k]->name, m.failed);
+        sim_free(&s);
+    }
+    free(p);
+}
 
 static void test_simultaneous_arrivals(void)
 {
@@ -435,12 +599,20 @@ int main(void)
     test_mlfq_classification();
     test_starvation_stream();
     test_bad_input();
+    test_input_limits();
+    test_time_limit();
     test_generator_repeatable();
     test_percentile();
     test_adaptive_grows();
     test_adaptive_limits_and_period();
     test_gaming();
     test_allotment_neutral();
+    test_boost_while_running();
+    test_aging_and_boost_alone();
+    test_ties();
+    test_burst_equals_quantum();
+    test_serial_fifo();
+    test_large_stress();
     test_simultaneous_arrivals();
     test_arrival_during_switch();
     test_rr_large_quantum_is_fcfs();

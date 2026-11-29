@@ -44,6 +44,10 @@ expect 0 "replay saved workload" --algo=FCFS --input="$TMP/w.txt"
 if [ "$(wc -l < "$TMP/csv")" -eq 6 ] && head -1 "$TMP/csv" | grep -q '^policy,avg_wait'; then
     pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAIL: --format=csv output"; fi
 
+# Largest accepted values
+expect 0 "largest cs" --algo=FCFS --input=$D --cs=1000000
+expect 0 "largest quanta and intervals" --algo=ALL --input=$D --quantum=1000000 --queues=1000000 --aging=1000000 --boost=1000000
+
 # A command-line flag after --config overrides the file
 "$SCHED" --config=configs/default.conf --input=$D --algo=RR --quantum=7 > "$TMP/out"
 if grep -q 'RR q=7' "$TMP/out" && grep -q '=== RR ===' "$TMP/out"; then
@@ -72,6 +76,16 @@ expect 1 "negative seed" --algo=RR --gen=io --seed=-1
 expect 1 "negative aging" --algo=AWMLFQ --input=$D --aging=-5
 expect 1 "huge n" --algo=RR --gen=io --n=999999999
 expect 1 "bad format" --algo=RR --input=$D --format=xml
+expect 1 "cs too large" --algo=RR --input=$D --cs=1000001
+expect 1 "cs near INT_MAX" --algo=RR --input=$D --cs=2000000000
+expect 1 "quantum too large" --algo=RR --input=$D --quantum=1000001
+expect 1 "queue quantum too large" --algo=AWMLFQ --input=$D --queues=2000000000
+expect 1 "aging too large" --algo=AWMLFQ --input=$D --aging=1000001
+expect 1 "boost too large" --algo=AWMLFQ --input=$D --boost=1000001
+expect 1 "alpha nan" --algo=AWMLFQ --input=$D --alpha=nan
+expect 1 "alpha inf" --algo=AWMLFQ --input=$D --alpha=inf
+expect 1 "simulated time over the limit" --algo=FCFS --gen=mixed --n=2000 --cs=1000000
+if grep -q 'simulated time passed' "$TMP/err"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAIL: time limit should say so"; fi
 
 # Bad files
 expect 1 "missing workload file" --algo=RR --input="$TMP/none.txt"
@@ -81,12 +95,25 @@ printf '1 0 0 5\n2 0 0 -3\n' > "$TMP/bad2.txt"
 expect 1 "negative burst" --algo=RR --input="$TMP/bad2.txt"
 : > "$TMP/empty.txt"
 expect 1 "empty workload" --algo=RR --input="$TMP/empty.txt"
+printf '1 0 0 5\n2 0 0 99999999999\n' > "$TMP/big.txt"
+expect 1 "burst out of range" --algo=RR --input="$TMP/big.txt"
+if grep -q 'line 2.*out of range' "$TMP/err"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAIL: range error should name line 2"; fi
+printf '9999999999 0 0 5\n' > "$TMP/pid.txt"
+expect 1 "pid out of range" --algo=RR --input="$TMP/pid.txt"
+printf '1 0 0 5\n\0002 0 0 5\n' > "$TMP/nul.txt"
+expect 1 "NUL byte in workload" --algo=RR --input="$TMP/nul.txt"
+expect 1 "directory as workload" --algo=RR --input="$TMP"
+expect 1 "directory as config" --config="$TMP" --input=$D
 expect 1 "missing config file" --config="$TMP/none.conf" --input=$D
 printf 'algo=RR\nquantum=abc\n' > "$TMP/bad.conf"
 expect 1 "bad value in config" --config="$TMP/bad.conf" --input=$D
 if grep -q 'line 2' "$TMP/err"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAIL: config error should name line 2"; fi
 printf 'config=other.conf\n' > "$TMP/nest.conf"
 expect 1 "nested config" --config="$TMP/nest.conf" --input=$D
+
+# Output that cannot be written
+expect 1 "csv to missing directory" --algo=RR --input=$D --csv="$TMP/nodir/r"
+expect 1 "save to missing directory" --algo=RR --gen=io --save="$TMP/nodir/w.txt"
 
 echo "CLI tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

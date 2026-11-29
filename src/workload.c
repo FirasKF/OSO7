@@ -1,6 +1,7 @@
 /*
  * workload.c - reading, validating, saving and generating workloads.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,11 +39,18 @@ int workload_parse(const char *text, Proc **out, int *n, char *err, size_t errle
                 snprintf(err, errlen, "line %d: more than %d bursts", lineno, MAX_BURSTS);
                 goto fail;
             }
-            v[k++] = strtol(tok, &end, 10);
+            long limit = k == 1 ? MAX_TIME : MAX_VALUE;   /* an arrival is a clock time */
+            errno = 0;
+            v[k] = strtol(tok, &end, 10);
             if (*end) {
                 snprintf(err, errlen, "line %d: '%s' is not an integer", lineno, tok);
                 goto fail;
             }
+            if (errno == ERANGE || v[k] > limit || v[k] < -limit) {
+                snprintf(err, errlen, "line %d: '%s' is out of range (largest value is %ld)", lineno, tok, limit);
+                goto fail;
+            }
+            k++;
             tok = strtok(NULL, " \t\r,");
         }
 
@@ -84,21 +92,37 @@ fail:
     return -1;
 }
 
+/* Reads a file in chunks until end of file. Asking for the size first would
+ * not work for pipes, and on Linux a directory can be opened but not read. A
+ * NUL byte means it is not a text file (parsing would silently stop there). */
+char *read_text_file(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    size_t cap = 4096, len = 0, got;
+    char *text = malloc(cap);
+    while ((got = fread(text + len, 1, cap - len - 1, f)) > 0) {
+        len += got;
+        if (len + 1 == cap) text = realloc(text, cap *= 2);
+    }
+    int bad = ferror(f);
+    fclose(f);
+    text[len] = '\0';
+    if (bad || strlen(text) != len) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
 /* Reads a workload file into memory and parses it. */
 int workload_load(const char *path, Proc **out, int *n, char *err, size_t errlen)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        snprintf(err, errlen, "cannot open '%s'", path);
+    char *text = read_text_file(path);
+    if (!text) {
+        snprintf(err, errlen, "cannot read '%s' as a text file", path);
         return -1;
     }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    char *text = malloc(size + 1);
-    size_t got = fread(text, 1, size, f);
-    text[got] = '\0';
-    fclose(f);
     int rc = workload_parse(text, out, n, err, errlen);
     free(text);
     return rc;

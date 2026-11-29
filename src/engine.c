@@ -335,7 +335,9 @@ static void handle(Sim *s, Event e)
 
 /* Runs one full simulation of n processes under one policy. The input
  * array is copied, so the same workload can be reused for every policy.
- * Returns 0 on success, -1 if the event queue empties before all finish. */
+ * Returns 0 on success, SIM_STUCK if the event queue empties before all
+ * finish, or SIM_TOO_LONG if the clock passes MAX_TIME. After an error the
+ * results are incomplete, but sim_free must still be called. */
 int sim_run(Sim *s, const Proc *procs, int n, const Config *cfg, const Policy *pol)
 {
     memset(s, 0, sizeof *s);
@@ -374,9 +376,10 @@ int sim_run(Sim *s, const Proc *procs, int n, const Config *cfg, const Policy *p
     while (s->done < s->n) {
         if (s->nheap == 0) {
             fprintf(stderr, "event queue empty with %d processes unfinished\n", s->n - s->done);
-            return -1;
+            return SIM_STUCK;
         }
         Event e = pop(s);
+        if (e.time > MAX_TIME) return SIM_TOO_LONG;
         s->now = e.time;
         handle(s, e);
         if (s->nheap == 0 || s->heap[0].time != s->now) dispatch(s);
