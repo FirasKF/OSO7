@@ -46,7 +46,7 @@ static void usage(void)
         "                   recompute period in bursts (default 80, 20, 10)\n"
         "  --allot=on|off   AW-MLFQ anti-gaming allotment (default on)\n"
         "  --starve=T       report processes that waited longer than T at once (default 100)\n"
-        "  --gantt=K        show the first K Gantt slices (default 40, 0 = none)\n"
+        "  --gantt=K        show the first K Gantt slices and I/O periods (default 40, 0 = none)\n"
         "  --table          print the per-process table\n"
         "  --csv=PREFIX     export results to PREFIX_*.csv\n"
         "  --format=text|csv  print the normal report or one CSV summary line per policy\n");
@@ -317,7 +317,7 @@ int main(int argc, char **argv)
             csv_summary_row(stdout, all[i]->name, &ms[i]);
         } else if (first == last) {
             printf("=== %s ===\n", all[i]->name);
-            if (o.gantt > 0) print_gantt(&s, o.gantt);
+            if (o.gantt > 0) { print_gantt(&s, o.gantt); print_io(&s, o.gantt); }
             if (o.table) print_procs(&s);
             print_summary(&s, &ms[i]);
         }

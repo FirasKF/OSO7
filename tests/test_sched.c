@@ -515,6 +515,52 @@ static void test_serial_fifo(void)
     sim_free(&s);
 }
 
+/* I/O periods for the Gantt output: independent ones may overlap, the serial
+ * device serves one at a time (P2 waits in its queue from 4 to 7). */
+static void test_io_periods(void)
+{
+    Sim s; Metrics m;
+    const char *w = "1 0 0 2 5 1\n2 0 0 2 5 1\n";
+    run(&s, &m, w, &POL_FCFS, cfg0());
+    EXPECT(s.nio == 2 && s.io[0].pid == 1 && s.io[0].start == 2 && s.io[0].end == 7
+           && s.io[1].pid == 2 && s.io[1].start == 4 && s.io[1].end == 9, "independent I/O: P1 2-7, P2 4-9");
+    sim_free(&s);
+
+    Config c = cfg0();
+    c.io_parallel = 0;
+    run(&s, &m, w, &POL_FCFS, c);
+    EXPECT(s.nio == 2 && s.io[0].start == 2 && s.io[0].end == 7 && s.io[1].start == 7 && s.io[1].end == 12,
+           "serial I/O: P1 2-7, P2 7-12");
+    sim_free(&s);
+
+    /* every I/O burst of a generated workload is recorded exactly once */
+    Proc *p;
+    int n, count = 0, total = 0, seen = 0;
+    workload_generate("mixed", 30, 3, &p, &n);
+    for (int i = 0; i < n; i++)
+        for (int b = 1; b < p[i].nbursts; b += 2) { count++; total += p[i].bursts[b]; }
+    c = default_config();
+    sim_run(&s, p, n, &c, &POL_AWMLFQ);
+    for (int k = 0; k < s.nio; k++) seen += s.io[k].end - s.io[k].start;
+    EXPECT(s.nio == count && seen == total, "I/O periods %d/%d, time %d/%d", s.nio, count, seen, total);
+    sim_free(&s);
+    free(p);
+}
+
+/* Largest waiting, turnaround and response time (FCFS, bursts 24, 3, 3). */
+static void test_maximums(void)
+{
+    Sim s; Metrics m;
+    run(&s, &m, "1 0 0 24\n2 0 0 3\n3 0 0 3\n", &POL_FCFS, cfg0());
+    EXPECT(m.max_total_wait == 27 && m.max_tat == 30 && m.max_resp == 27, "FCFS maximums 27, 30, 27 (got %d, %d, %d)",
+           m.max_total_wait, m.max_tat, m.max_resp);
+    sim_free(&s);
+    run(&s, &m, "1 0 0 24\n2 0 0 3\n3 0 0 3\n", &POL_RR, cfg0());
+    EXPECT(m.max_total_wait == 7 && m.max_tat == 30 && m.max_resp == 7, "RR maximums 7, 30, 7 (got %d, %d, %d)",
+           m.max_total_wait, m.max_tat, m.max_resp);
+    sim_free(&s);
+}
+
 /* A large overloaded run per policy: 1000 processes arriving in groups. */
 static void test_large_stress(void)
 {
@@ -612,6 +658,8 @@ int main(void)
     test_ties();
     test_burst_equals_quantum();
     test_serial_fifo();
+    test_io_periods();
+    test_maximums();
     test_large_stress();
     test_simultaneous_arrivals();
     test_arrival_during_switch();

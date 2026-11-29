@@ -44,6 +44,30 @@ void print_gantt(const Sim *s, int max_slices)
         printf("  ... %d more slices (full timeline in the CSV export)\n", s->ngantt - count);
 }
 
+/* I/O periods under the Gantt chart: one row per process, in time order.
+ * Stops after max_periods periods, like the chart itself. */
+void print_io(const Sim *s, int max_periods)
+{
+    int shown = 0;
+    if (s->nio == 0) return;
+    printf("I/O periods (start-end):\n");
+    for (int i = 0; i < s->n && shown < max_periods; i++) {
+        int pos = 0;
+        for (int k = 0; k < s->nio && shown < max_periods; k++) {
+            if (s->io[k].pid != s->procs[i].pid) continue;
+            char cell[32];
+            int w = snprintf(cell, sizeof cell, "  %d-%d", s->io[k].start, s->io[k].end);
+            if (pos == 0)                  pos = printf("  P%-5d", s->procs[i].pid);
+            else if (pos + w > ROW_WIDTH)  pos = printf("\n  %6s", "") - 1;
+            pos += printf("%s", cell);
+            shown++;
+        }
+        if (pos > 0) printf("\n");
+    }
+    if (shown < s->nio)
+        printf("  ... %d more periods (all of them in the CSV export)\n", s->nio - shown);
+}
+
 /* Per-process results table (--table). */
 void print_procs(const Sim *s)
 {
@@ -62,6 +86,7 @@ void print_summary(const Sim *s, const Metrics *m)
 {
     printf("Avg waiting %.2f | Avg turnaround %.2f | Avg response %.2f\n",
            m->avg_wait, m->avg_tat, m->avg_resp);
+    printf("Max waiting %d | Max turnaround %d | Max response %d\n", m->max_total_wait, m->max_tat, m->max_resp);
     printf("Makespan %d = busy %d + idle %d + switching %d | CPU util %.1f%% | Throughput %.2f /100t\n",
            m->makespan, m->busy, m->idle, m->sw, m->util, m->thru);
     printf("Context switches %d | Preemptions %d | Max single wait %d | Starved (wait > %d) %d\n",
@@ -102,17 +127,18 @@ void print_compare_row(const char *label, const Metrics *m)
 void csv_summary_header(FILE *f)
 {
     fprintf(f, "policy,avg_wait,avg_tat,avg_resp,max_wait,util,throughput,switches,preemptions,"
-               "starved,jain,jain_w,makespan,switch_time,checks_ok\n");
+               "starved,jain,jain_w,makespan,switch_time,checks_ok,max_total_wait,max_tat,max_resp\n");
 }
 
 void csv_summary_row(FILE *f, const char *policy, const Metrics *m)
 {
-    fprintf(f, "%s,%.3f,%.3f,%.3f,%d,%.2f,%.3f,%d,%d,%d,%.4f,%.4f,%d,%d,%d\n", policy, m->avg_wait,
+    fprintf(f, "%s,%.3f,%.3f,%.3f,%d,%.2f,%.3f,%d,%d,%d,%.4f,%.4f,%d,%d,%d,%d,%d,%d\n", policy, m->avg_wait,
             m->avg_tat, m->avg_resp, m->max_wait, m->util, m->thru, m->nswitch, m->npreempt, m->starved,
-            m->jain, m->jain_w, m->makespan, m->sw, m->checks_passed == m->checks_total);
+            m->jain, m->jain_w, m->makespan, m->sw, m->checks_passed == m->checks_total,
+            m->max_total_wait, m->max_tat, m->max_resp);
 }
 
-/* Writes <prefix>_procs.csv, <prefix>_gantt.csv and appends to <prefix>_summary.csv. */
+/* Writes <prefix>_procs.csv, _gantt.csv and _io.csv, and appends to <prefix>_summary.csv. */
 int write_csv(const char *prefix, const Sim *s, const Metrics *m)
 {
     char path[512];
@@ -133,6 +159,13 @@ int write_csv(const char *prefix, const Sim *s, const Metrics *m)
     fprintf(f, "start,end,pid\n");
     for (int i = 0; i < s->ngantt; i++)
         fprintf(f, "%d,%d,%d\n", s->gantt[i].start, s->gantt[i].end, s->gantt[i].pid);
+    fclose(f);
+
+    snprintf(path, sizeof path, "%s_%s_io.csv", prefix, s->pol->name);
+    if (!(f = fopen(path, "w"))) return -1;
+    fprintf(f, "start,end,pid\n");
+    for (int i = 0; i < s->nio; i++)
+        fprintf(f, "%d,%d,%d\n", s->io[i].start, s->io[i].end, s->io[i].pid);
     fclose(f);
 
     /* AW-MLFQ only: every change of a queue's quantum (starting values at t=0). */

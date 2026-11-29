@@ -28,7 +28,8 @@ POLICIES = ["FCFS", "SRTF", "RR", "PRIO", "AWMLFQ"]
 # Workload types with the number of processes used for each (stress = 120, as W4).
 TYPES = [("cpu", 30), ("io", 30), ("mixed", 30), ("stress", 120), ("phase", 30)]
 METRICS = ["avg_wait", "avg_tat", "avg_resp", "max_wait", "util", "throughput",
-           "switches", "starved", "jain", "jain_w", "switch_time"]
+           "switches", "starved", "jain", "jain_w", "switch_time",
+           "max_total_wait", "max_tat", "max_resp"]
 
 
 def sched_path():

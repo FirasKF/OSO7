@@ -140,6 +140,19 @@ static void add_slice(Sim *s, int start, int end, int pid)
     s->gantt[s->ngantt++] = (Slice){ start, end, pid };
 }
 
+/* Records a finished I/O burst for the Gantt output. Periods of different
+ * processes may overlap with independent I/O, so they are kept apart from
+ * the CPU timeline. With the serial device a period is the time the device
+ * served the process, without its time in the device queue. */
+static void add_io(Sim *s, int start, int end, int pid)
+{
+    if (s->nio == s->capio) {
+        s->capio = s->capio ? 2 * s->capio : 64;
+        s->io = realloc(s->io, s->capio * sizeof(Slice));
+    }
+    s->io[s->nio++] = (Slice){ start, end, pid };
+}
+
 /* Changes what the CPU is doing (idle, switching or running process idx).
  * The time spent in the previous CPU state is added to busy / idle /
  * switching and recorded as a Gantt slice, so busy + idle + switching
@@ -286,6 +299,7 @@ static void handle(Sim *s, Event e)
         break;
 
     case EV_IO_DONE:                              /* I/O finished: next CPU burst */
+        add_io(s, s->now - p->bursts[p->burst], s->now, p->pid);
         p->burst++;
         p->remaining = p->bursts[p->burst];
         make_ready(s, e.idx, R_IO_RETURN);
@@ -396,5 +410,6 @@ void sim_free(Sim *s)
     free(s->ioq);
     free(s->heap);
     free(s->gantt);
+    free(s->io);
     free(s->qtrace);
 }

@@ -40,7 +40,7 @@ C library's `rand()`, and the Phase 2 numbers, first produced on Linux, reproduc
 
 ```
 make            # builds ./sched
-make test       # unit tests (120 checks) + command-line tests (62 checks)
+make test       # unit tests (129 checks) + command-line tests (64 checks)
 ```
 
 Without make: `gcc -std=c99 -O2 -Iinclude -o sched src/*.c`
@@ -60,7 +60,7 @@ On Windows without WSL, install gcc with `winget install BrechtSanders.WinLibs.P
 ```
 
 `--algo=ALL` runs every policy on the same input and prints one comparison row per policy.
-A single-policy run prints the Gantt chart (`cs` = context switch), the optional per-process table,
+A single-policy run prints the Gantt chart (`cs` = context switch), the I/O periods, the optional per-process table,
 a summary and the result of the eight checks.
 
 ## Options
@@ -91,9 +91,9 @@ Options are applied left to right, so a flag after `--config` overrides the file
 | `--every=K` | adaptive quantum: recompute after K completed bursts | 10 |
 | `--allot=on\|off` | AW-MLFQ anti-gaming allotment | on |
 | `--starve=T` | count processes whose single wait exceeds T as starved | 100 |
-| `--gantt=K` | show the first K Gantt slices (0 = none) | 40 |
+| `--gantt=K` | show the first K Gantt slices and I/O periods (0 = none) | 40 |
 | `--table` | print the per-process table | off |
-| `--csv=PREFIX` | write `PREFIX_<POLICY>_procs.csv`, `_gantt.csv`, `_quanta.csv` (AW-MLFQ) and append to `PREFIX_summary.csv` | off |
+| `--csv=PREFIX` | write `PREFIX_<POLICY>_procs.csv`, `_gantt.csv`, `_io.csv`, `_quanta.csv` (AW-MLFQ) and append to `PREFIX_summary.csv` | off |
 | `--format=text\|csv` | normal report, or only one CSV summary line per policy on stdout | text |
 
 Numbers must be whole and in range, on/off options accept only `on`/`off`, and unknown options
@@ -175,15 +175,16 @@ bursts halfway through, 90% load).
 
 `make test` runs:
 
-- `tests/test_sched.c` (120 checks): textbook examples worked by hand (FCFS convoy, RR, SRTF,
+- `tests/test_sched.c` (129 checks): textbook examples worked by hand (FCFS convoy, RR, SRTF,
   priority preemption), I/O and switch cost, serial vs parallel I/O, idle gaps, AW-MLFQ demotion,
   retained quantum, classification, adaptive quantum (percentile, limits, recompute period),
   the gaming case, the allotment rule on and off over 50 generated workloads, aging and boost each on
-  its own, ties, a burst equal to its quantum, the serial device queue, simultaneous arrivals, arrivals
+  its own, ties, a burst equal to its quantum, the serial device queue, I/O periods, maximum
+  times, simultaneous arrivals, arrivals
   during a context switch, RR with a huge quantum equal to FCFS, single processes, a starvation stream,
   invalid input files, the largest accepted inputs, the time limit, generator repeatability, a run of
   1000 processes, and an invariant sweep over 750 generated runs.
-- `tests/cli_tests.sh` (62 checks): valid runs, config files, CSV output, and every kind of bad
+- `tests/cli_tests.sh` (64 checks): valid runs, config files, CSV output, and every kind of bad
   option or file (including out-of-range values and output that cannot be written), each of which
   must exit 1 with a message.
 

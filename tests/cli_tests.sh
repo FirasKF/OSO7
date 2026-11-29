@@ -44,6 +44,13 @@ expect 0 "replay saved workload" --algo=FCFS --input="$TMP/w.txt"
 if [ "$(wc -l < "$TMP/csv")" -eq 6 ] && head -1 "$TMP/csv" | grep -q '^policy,avg_wait'; then
     pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAIL: --format=csv output"; fi
 
+# Gantt output includes the I/O periods, on screen and in the CSV export
+"$SCHED" --algo=AWMLFQ --input=$D > "$TMP/out"
+if grep -q '^I/O periods' "$TMP/out" && grep -q '^  P2  *8-14  22-28' "$TMP/out" && grep -q 'Max turnaround 55' "$TMP/out"; then
+    pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAIL: I/O periods or maximums missing from the report"; fi
+if [ "$(wc -l < "$TMP/r_AWMLFQ_io.csv")" -eq 7 ]; then
+    pass=$((pass + 1)); else fail=$((fail + 1)); echo "  FAIL: _io.csv should have a header and 6 periods"; fi
+
 # Largest accepted values
 expect 0 "largest cs" --algo=FCFS --input=$D --cs=1000000
 expect 0 "largest quanta and intervals" --algo=ALL --input=$D --quantum=1000000 --queues=1000000 --aging=1000000 --boost=1000000

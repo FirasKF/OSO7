@@ -51,6 +51,9 @@ void metrics_compute(const Sim *s, Metrics *m)
         sw += p->t_ready;                      /* waiting = time in READY */
         st += tat;                             /* turnaround = finish - arrival */
         sr += p->first_run - p->arrival;       /* response = first run - arrival */
+        if (p->t_ready > m->max_total_wait) m->max_total_wait = p->t_ready;
+        if (tat > m->max_tat) m->max_tat = tat;
+        if (p->first_run - p->arrival > m->max_resp) m->max_resp = p->first_run - p->arrival;
         if (p->max_wait > m->max_wait) m->max_wait = p->max_wait;
         if (p->max_wait > s->cfg.starve) m->starved++;
 

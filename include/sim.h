@@ -101,6 +101,8 @@ struct Sim {
 
     Slice *gantt;
     int ngantt, capgantt;
+    Slice *io;                       /* I/O periods in order of completion */
+    int nio, capio;
     int errors;                      /* invalid state transitions */
 
     /* AW-MLFQ adaptive quantum state: current quanta, their limits, and a

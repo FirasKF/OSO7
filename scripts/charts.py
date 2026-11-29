@@ -68,34 +68,44 @@ def sched(*args):
 
 # ---------------------------------------------------------------- Gantt charts
 
-def gantt_lanes(prefix, lanes, title, name, pids):
-    """One horizontal lane per run; each slice colored by process."""
-    fig, ax = plt.subplots(figsize=(9, 0.55 * len(lanes) + 1.2))
+def gantt_lanes(lanes, title, name, names):
+    """One lane per run (label, CSV prefix, policy): the CPU timeline as a thick
+    bar, and under it one thin row per process with its I/O periods, which may
+    overlap. Each process has the same color in both."""
+    pids = sorted(names)
     pcol = {pid: SLOTS[i % len(SLOTS)] for i, pid in enumerate(pids)}
+    io_h = 0.36 / len(pids)
+    fig, ax = plt.subplots(figsize=(9, 0.95 * len(lanes) + 1.2))
     end = 0
-    for row, (label, pol) in enumerate(lanes):
+    for row, (label, prefix, pol) in enumerate(lanes):
+        y = len(lanes) - 1 - row
         with open(f"{prefix}_{pol}_gantt.csv", newline="") as f:
             for s in csv.DictReader(f):
                 a, b, pid = int(s["start"]), int(s["end"]), int(s["pid"])
                 end = max(end, b)
                 if pid == -1:
                     continue                                   # idle: left empty
-                y = len(lanes) - 1 - row
-                if pid == -2:                                  # context switch
-                    ax.barh(y, b - a, left=a, height=0.62, color="#d9d9d9", edgecolor="white", linewidth=0.6)
-                    continue
-                ax.barh(y, b - a, left=a, height=0.62, color=pcol[pid], edgecolor="white", linewidth=0.6)
-                if b - a >= 3:
-                    ax.text((a + b) / 2, y, f"P{pid}", ha="center", va="center", fontsize=7, color="white",
+                color = "#d9d9d9" if pid == -2 else pcol[pid]  # -2 = context switch
+                ax.barh(y + 0.2, b - a, left=a, height=0.4, color=color, edgecolor="white", linewidth=0.6)
+                if pid > 0 and b - a >= 3:
+                    ax.text((a + b) / 2, y + 0.2, f"P{pid}", ha="center", va="center", fontsize=7, color="white",
                             fontweight="bold")
-    ax.set_yticks(range(len(lanes)))
-    ax.set_yticklabels([l for l, _ in reversed(lanes)])
+        with open(f"{prefix}_{pol}_io.csv", newline="") as f:
+            for s in csv.DictReader(f):
+                a, b, k = int(s["start"]), int(s["end"]), pids.index(int(s["pid"]))
+                ax.barh(y - 0.06 - (k + 0.5) * io_h, b - a, left=a, height=io_h * 0.7, color=pcol[pids[k]])
+        ax.text(-0.012, y + 0.2, "CPU", transform=ax.get_yaxis_transform(), ha="right", va="center", fontsize=7, color=MUTED)
+        ax.text(-0.012, y - 0.24, "I/O", transform=ax.get_yaxis_transform(), ha="right", va="center", fontsize=7, color=MUTED)
+    ax.set_yticks([y for y in range(len(lanes))])
+    ax.set_yticklabels([label for label, _, _ in reversed(lanes)])
+    ax.tick_params(axis="y", pad=24, length=0)
+    ax.set_ylim(-0.55, len(lanes) - 0.5)
     ax.set_xlim(0, end)
     ax.set_xlabel("Simulated time (time units)")
     ax.grid(axis="y", visible=False)
     ax.set_title(title, loc="left", color=TEXT)
-    handles = [Patch(color=pcol[p], label=f"P{p}") for p in pids] + [Patch(color="#d9d9d9", label="context switch")]
-    ax.legend(handles=handles, ncol=len(handles), loc="upper left", bbox_to_anchor=(0, -0.16), fontsize=8)
+    handles = [Patch(color=pcol[p], label=names[p]) for p in pids] + [Patch(color="#d9d9d9", label="context switch")]
+    fig.legend(handles=handles, ncol=len(handles), loc="upper center", bbox_to_anchor=(0.5, 0), fontsize=8)
     save(fig, name)
 
 
@@ -103,49 +113,19 @@ def gantt():
     os.makedirs(TMP, exist_ok=True)
     demo = os.path.join(TMP, "demo")
     sched("--algo=ALL", "--input=workloads/demo.txt", f"--csv={demo}")
-    gantt_lanes(demo, [(LABEL[p], p) for p in POLICIES],
-                "Demo workload (5 processes, cs = 1): who runs when under each policy", "gantt_demo.png", [1, 2, 3, 4, 5])
+    gantt_lanes([(LABEL[p], demo, p) for p in POLICIES],
+                "Demo workload (5 processes, cs = 1): CPU and I/O under each policy", "gantt_demo.png",
+                {pid: f"P{pid}" for pid in range(1, 6)})
 
     off, on = os.path.join(TMP, "game_off"), os.path.join(TMP, "game_on")
     sched("--algo=AWMLFQ", "--input=workloads/gaming.txt", "--allot=off", f"--csv={off}")
     sched("--algo=AWMLFQ", "--input=workloads/gaming.txt", "--allot=on", f"--csv={on}")
     rr = os.path.join(TMP, "game_rr")
     sched("--algo=RR", "--input=workloads/gaming.txt", f"--csv={rr}")
-    # gantt_lanes reads <prefix>_<pol>_gantt.csv, so pass the policy per lane via the prefix
-    fig_lanes = [("AW-MLFQ, allotment off", (off, "AWMLFQ")), ("AW-MLFQ, allotment on", (on, "AWMLFQ")),
-                 ("RR (q=4)", (rr, "RR"))]
-    _gantt_multi(fig_lanes, "Gaming test: P1 blocks for 1 unit after every 3 units of CPU", "gantt_gaming.png", [1, 2, 3])
-
-
-def _gantt_multi(lanes, title, name, pids):
-    """Like gantt_lanes, but every lane has its own CSV prefix."""
-    fig, ax = plt.subplots(figsize=(9, 0.55 * len(lanes) + 1.2))
-    pcol = {pid: SLOTS[i] for i, pid in enumerate(pids)}
-    end = 0
-    for row, (label, (prefix, pol)) in enumerate(lanes):
-        y = len(lanes) - 1 - row
-        with open(f"{prefix}_{pol}_gantt.csv", newline="") as f:
-            for s in csv.DictReader(f):
-                a, b, pid = int(s["start"]), int(s["end"]), int(s["pid"])
-                end = max(end, b)
-                if pid == -1:
-                    continue
-                color = "#d9d9d9" if pid == -2 else pcol[pid]
-                ax.barh(y, b - a, left=a, height=0.62, color=color, edgecolor="white", linewidth=0.6)
-                if pid > 0 and b - a >= 3:
-                    ax.text((a + b) / 2, y, f"P{pid}", ha="center", va="center", fontsize=7, color="white",
-                            fontweight="bold")
-    ax.set_yticks(range(len(lanes)))
-    ax.set_yticklabels([l for l, _ in reversed(lanes)])
-    ax.set_xlim(0, end)
-    ax.set_xlabel("Simulated time (time units)")
-    ax.grid(axis="y", visible=False)
-    ax.set_title(title, loc="left", color=TEXT)
-    names = {1: "P1 (gamer)", 2: "P2 (CPU-bound)", 3: "P3 (interactive)"}
-    handles = [Patch(color=pcol[p], label=names.get(p, f"P{p}")) for p in pids]
-    handles.append(Patch(color="#d9d9d9", label="context switch"))
-    ax.legend(handles=handles, ncol=len(handles), loc="upper left", bbox_to_anchor=(0, -0.2), fontsize=8)
-    save(fig, name)
+    gantt_lanes([("AW-MLFQ, allotment off", off, "AWMLFQ"), ("AW-MLFQ, allotment on", on, "AWMLFQ"),
+                 ("RR (q=4)", rr, "RR")],
+                "Gaming test: P1 blocks for 1 unit after every 3 units of CPU", "gantt_gaming.png",
+                {1: "P1 (gamer)", 2: "P2 (CPU-bound)", 3: "P3 (interactive)"})
 
 
 def quanta():
