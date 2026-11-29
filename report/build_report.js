@@ -1,5 +1,5 @@
-// Builds report/OS07_Final_Report.docx (sections 3.1 to 3.7 of the final
-// submission guideline; later sections are left as headings to fill in).
+// Builds report/OS07_Final_Report.docx (sections 3.1 to 3.14 of the
+// final submission guideline).
 // Run from the repository root:  node report/build_report.js
 const fs = require("fs");
 const path = require("path");
@@ -26,7 +26,7 @@ function runs(text, base = {}) {
     if (m.index > last) out.push(new TextRun({ text: text.slice(last, m.index), ...base }));
     const t = m[0];
     if (t.startsWith("_{")) out.push(new TextRun({ text: t.slice(2, -1), subScript: true, ...base }));
-    else if (t.startsWith("**")) out.push(new TextRun({ text: t.slice(2, -2), bold: true, ...base }));
+    else if (t.startsWith("**")) out.push(new TextRun({ text: t.slice(2, -2), ...base, bold: true }));
     else if (t.startsWith("`")) out.push(new TextRun({ text: t.slice(1, -1), font: MONO, size: (base.size || 22) - 2, ...base, ...{ font: MONO } }));
     else out.push(new TextRun({ text: t.slice(1, -1), italics: true, ...base }));
     last = m.index + t.length;
@@ -45,9 +45,9 @@ let numInst = 0;
 const NUMS = (items) => { numInst++; items.forEach((t) => body.push(new Paragraph({ numbering: { reference: "numbers", level: 0, instance: numInst }, children: runs(t), spacing: { after: 60, line: 264 } }))); };
 const PAGEBREAK = () => body.push(new Paragraph({ children: [new PageBreak()] }));
 
-function CODE(lines) {
+function CODE(lines, size = 18) {
   lines.forEach((l, i) => body.push(new Paragraph({
-    children: [new TextRun({ text: l.length ? l : " ", font: MONO, size: 18, color: INK })],
+    children: [new TextRun({ text: l.length ? l : " ", font: MONO, size, color: INK })],
     shading: { type: ShadingType.CLEAR, fill: "F4F6F8", color: "auto" },
     spacing: { before: i === 0 ? 80 : 0, after: i === lines.length - 1 ? 160 : 0, line: 240 },
     indent: { left: 200, right: 200 },
@@ -137,8 +137,8 @@ title.push(new Paragraph({ spacing: { before: 600 }, alignment: AlignmentType.CE
 // ---------------------------------------------------------------- abstract
 
 H1("Abstract");
-P("No single CPU scheduling policy is best for every workload. FCFS is simple but makes short jobs wait behind long ones, SRTF minimizes average waiting time but needs burst lengths in advance and can starve long jobs, Round Robin is responsive but sensitive to its quantum, and fixed priorities can starve low-priority work. We built a discrete-event simulator of a single CPU, written in C99, that models arrivals, alternating CPU and I/O bursts, blocking, preemption and context-switch overhead, and runs FCFS, SRTF, Round Robin, preemptive priority and our own scheduler on identical inputs. Our scheduler, the Adaptive Workload-Aware Multilevel Feedback Queue (AW-MLFQ), combines three feedback queues, an exponentially weighted estimate of each process's CPU burst to place it when it returns from I/O, a per-queue quantum that adapts to the 80th percentile of recent bursts, an allotment rule that stops a process from gaming the queues by blocking just before its quantum ends, and aging plus a periodic boost against starvation. Every run is checked against eight conservation and validity invariants, and the system is covered by 126 automated test checks.");
-P("Over five workload types with ten random seeds each, AW-MLFQ gave the lowest average response time on the CPU-bound, mixed and phase-change workloads (4.1 time units on the mixed workload, against 15.4 for Round Robin and 36.5 for SRTF). It had a lower average waiting time than Round Robin on every seed of every workload where the two differed, and it kept the longest single wait bounded (85 units on the mixed workload, against 719 for SRTF and 842 for priority scheduling). SRTF still gives the lowest average waiting time, and AW-MLFQ waits longer than FCFS on CPU-bound and overloaded workloads. In a gaming test, the allotment rule cut the longest wait of an honest CPU-bound job from 52 to 20 units without changing the schedule of any honest generated workload.");
+P("No single CPU scheduling policy suits every workload. We built a discrete-event simulator of one CPU in C99, with blocking I/O, preemption and context-switch cost, and used it to compare FCFS, SRTF, Round Robin and preemptive priority with our own scheduler, the Adaptive Workload-Aware Multilevel Feedback Queue (AW-MLFQ). AW-MLFQ combines three feedback queues, burst prediction, an adaptive quantum per queue, a rule against gaming, aging and a periodic boost. Every run is checked against eight invariants, and 193 automated checks cover the system.");
+P("Over five workload types with ten seeds each, AW-MLFQ gave the lowest average response time on the CPU-bound, mixed and phase-change workloads (4.1 time units on mixed, against 15.4 for Round Robin and 36.5 for SRTF). Its average waiting time was lower than Round Robin's on every seed of every workload where the two differed, and its longest single wait on mixed was 85 units, against 719 for SRTF and 842 for priority (Round Robin: 43). SRTF keeps the lowest average waiting time on the mixed, stress and phase-change workloads, and AW-MLFQ waits longer than FCFS and PRIO on the CPU-bound, stress and phase-change workloads. The adaptive quantum lowers waiting time at the cost of response time. In a gaming test, the anti-gaming rule cut an honest job's longest wait from 52 to 20 units.");
 
 body.push(new Paragraph({ spacing: { before: 160, after: 240 }, children: [
   new TextRun({ text: "Keywords: ", bold: true }),
@@ -147,300 +147,469 @@ body.push(new Paragraph({ spacing: { before: 160, after: 240 }, children: [
 // ---------------------------------------------------------------- 1 introduction
 
 H1("1. Introduction");
-P("The CPU scheduler decides which ready process runs next and for how long. In a multiprogrammed system this decision is made thousands of times per second, and it shapes what users notice most: how quickly an interactive program reacts, how long a batch job takes to finish, and whether any process is left waiting indefinitely. The goals conflict. Favoring short jobs lowers the average waiting time but can delay long jobs without limit; giving every process an equal time slice is fair and responsive but adds context switches and stretches the turnaround of long jobs.");
-P("The classic textbook policies each optimize one of these goals [1], [3]. First-Come, First-Served (FCFS) is simple and has little overhead, but a long job at the head of the queue holds up everyone behind it. Shortest-Remaining-Time-First (SRTF) is optimal for average waiting time, but it needs to know burst lengths in advance and it can starve long jobs. Round Robin (RR) gives good response time, but its behavior depends strongly on the length of the time quantum. Preemptive priority scheduling serves important work first and can starve the rest.");
-P("Real operating systems do not pick one of these. Since the Compatible Time-Sharing System [4], they have used feedback: a process that keeps using the CPU loses priority, and a process that blocks quickly for I/O keeps it. Solaris uses a dispatch table with longer quanta at lower priorities [9], Windows boosts the priority of threads that finish I/O [10], and Linux has used interactivity heuristics and fair-share scheduling [8]. The multilevel feedback queue (MLFQ) is the standard teaching model of this idea, together with its known problems: starvation, processes that change behavior, and processes that game the scheduler [2].");
-P("This project builds a simulator that makes these trade-offs visible and measurable, and uses it to design and evaluate our own scheduler, AW-MLFQ. Because all five policies run on the same simulation engine and on the same inputs, the differences in the results come from the scheduling decisions alone. The main contributions are:");
-BUL("A deterministic discrete-event simulator of one CPU with blocking I/O, preemption and context-switch cost, with precise rules for simultaneous events, and eight invariant checks that run on every simulation.");
-BUL("AW-MLFQ, which combines multilevel feedback queues, EWMA burst prediction, an adaptive per-queue quantum, aging and a periodic boost, plus an allotment rule with I/O refill that removes a known way to game MLFQ without affecting honest interactive processes.");
-BUL("A reproducible evaluation setup: a seeded workload generator for five workload types, an experiment runner that reports means and standard deviations over many seeds, parameter studies, an ablation of each AW-MLFQ feature, and repeated stress runs.");
-BUL("A test suite of 126 checks: textbook cases worked out by hand, boundary cases, invalid input, the gaming case, and a sweep of 750 generated runs that must all pass the invariants.");
-P("Section 2 defines the problem, the metrics and the objectives. Section 3 reviews the background concepts. Section 4 presents the design of the system: its architecture, workflow, modules, algorithms, design decisions, the operating systems concepts it demonstrates, its assumptions, and how it responds to the proposal review.");
+P("The CPU scheduler decides which ready process runs next and for how long. Its goals conflict: favoring short jobs lowers waiting time but can starve long ones, while equal time slices are responsive but add context switches. FCFS, SRTF, Round Robin (RR) and priority scheduling each serve one of these goals [1], [3]. Real systems use feedback instead: since the Compatible Time-Sharing System [4], a process that keeps using the CPU loses priority and one that blocks quickly keeps it. Solaris, Windows and Linux all build on this idea [8], [9], [10], and the multilevel feedback queue (MLFQ) is its standard form [2].");
+P("This project builds a simulator that makes these trade-offs measurable, and uses it to design and evaluate our own scheduler, AW-MLFQ. All policies run on the same engine and the same inputs, so differences in the results come only from scheduling decisions. The project contributes a deterministic simulator with invariant checks on every run, the AW-MLFQ scheduler, and a reproducible evaluation over five workload types and many seeds.");
 
 // ---------------------------------------------------------------- 2 problem
 
 H1("2. Problem Definition and Objectives");
 H2("2.1 Problem statement");
-P("We consider one CPU and a set of *n* processes. Each process has an identifier, an arrival time, a static priority (a lower number is more important) and a sequence of bursts that alternates CPU and I/O and starts and ends with a CPU burst (CPU, I/O, CPU, ..., CPU). A process needs the CPU for each CPU burst and then blocks for the following I/O burst. Time is measured in abstract integer units. Each time the running process changes, the CPU spends *cs* units on a context switch during which no process makes progress.");
-P("At every decision point (an arrival, the end of a CPU or I/O burst, the end of a time quantum) the scheduler must decide which ready process runs, whether a newly ready process should preempt the running one, and how long the chosen process may run before it is interrupted. The problem is to design a policy that gives interactive processes a fast response, lets CPU-bound processes finish in reasonable time, never lets a process wait without bound, and does not spend too much time on context switches. These goals conflict, so the problem also includes measuring the trade-offs honestly against the standard policies on the same inputs.");
-H2("2.2 Evaluation metrics");
-P("Table 1 lists the metrics. All of them are computed per run from the simulated timeline; averages are over all processes of the workload.");
-TABLE("Metrics reported for every run.", ["Metric", "Definition", "What it shows"], [
-  ["Waiting time", "Total time a process spends in the Ready state (includes its own switch-in time)", "Cost of queueing; average over processes"],
-  ["Turnaround time", "Finish time minus arrival time", "How long a job takes end to end"],
-  ["Response time", "Time of first run minus arrival time", "Interactivity"],
-  ["Longest single wait", "Longest continuous stay in Ready, over all processes", "Starvation indicator"],
-  ["Starved processes", "Processes whose longest single wait exceeds a threshold (default 100)", "Starvation count"],
-  ["CPU utilization", "Busy time divided by makespan", "Efficiency"],
-  ["Throughput", "Completed processes per 100 time units", "Efficiency"],
-  ["Context switches", "Number of switches and total time spent switching", "Overhead"],
-  ["Jain's fairness index", "(Σx_{i})² / (n·Σx_{i}²) over x = CPU / turnaround, and over x = CPU / (CPU + waiting)", "Equality of service; 1 = perfectly equal"],
-], [2.2, 4.6, 2.6]);
-H2("2.3 Objectives");
-P("The objectives come from the approved proposal, extended with the points raised in the proposal review. Each one is checked by a test or an experiment.");
+P("There is one CPU and a set of processes. Each process has an ID, an arrival time, a static priority (lower number is more important) and a sequence of alternating CPU and I/O bursts that starts and ends with CPU. Switching between processes costs *cs* time units. At each arrival, burst end or quantum end, the scheduler decides which process runs, whether to preempt, and for how long. The problem is to find a policy that responds quickly to interactive processes, finishes CPU-bound processes in reasonable time, starves no process and limits switching overhead, and to measure it fairly against the standard policies. Multiple cores, real-time deadlines, memory management and real processes are out of scope.");
+H2("2.2 Objectives");
 NUMS([
-  "**O1. Baselines.** Implement FCFS, SRTF, Round Robin and preemptive priority behind one scheduler interface, and verify each against schedules worked out by hand.",
-  "**O2. AW-MLFQ.** Design and implement one integrated scheduler that combines multilevel feedback queues, an adaptive time quantum, burst-history classification and priority aging.",
-  "**O3. Classification.** Classify processes as interactive or CPU-bound from an exponential average of their recent CPU bursts, and use it to place a process when it returns from I/O.",
-  "**O4. No starvation.** Bound the longest wait of every process through aging and a periodic boost, including a long process under a steady stream of short arrivals.",
-  "**O5. Robustness to gaming.** A process must not be able to keep top priority by blocking just before its quantum ends (a risk named in the proposal).",
-  "**O6. Configurability and reproducibility.** Make every setting configurable, and make every run repeatable from a seed, so that experiments compare policies fairly.",
-  "**O7. Correctness.** Check conservation and validity invariants on every run and reject invalid input with a clear message.",
-  "**O8. Honest comparison.** Compare AW-MLFQ with the baselines over several workload types and many seeds, and report where it loses as well as where it wins.",
+  "**Baselines:** implement FCFS, SRTF, RR and preemptive priority behind one interface.",
+  "**AW-MLFQ:** combine feedback queues, an adaptive quantum, burst-history classification and aging in one scheduler.",
+  "**No starvation:** bound every process's wait, also under a steady stream of short jobs.",
+  "**Robustness:** a process must not keep top priority by blocking just before its quantum ends.",
+  "**Reproducibility:** make all settings configurable and every run repeatable from a seed.",
+  "**Correctness:** check invariants on every run and reject invalid input.",
+  "**Honest comparison:** test several workloads and seeds, and report losses as well as wins.",
 ]);
-H2("2.4 Scope");
-P("**In scope:** a discrete-event simulation of a single CPU; processes with arrival time, priority and alternating CPU and I/O bursts; preemption, blocking for I/O, ready queues and context-switch overhead; independent I/O per process or one shared FIFO device; Gantt charts, metrics and comparison charts; a seeded workload generator and file-based workloads.");
-P("**Out of scope:** multiple cores, real-time deadlines, memory management, and scheduling real processes on a real operating system. All results come from the simulation, under the assumptions stated in Section 4.G.");
-H2("2.5 Hypotheses");
-P("The proposal stated the expected results as hypotheses to test rather than claims. We keep them here, add one for the gaming case, and test them in the results section.");
+H2("2.3 Evaluation metrics");
+const tMet = TABLE("Metrics computed for every run (times in simulated time units).", ["Metric", "Definition"], [
+  ["Waiting time", "Total time in the Ready state, including the process's own switch-in time"],
+  ["Turnaround time", "Finish time minus arrival time"],
+  ["Response time", "Time of first run minus arrival time"],
+  ["Longest single wait", "Longest continuous stay in Ready; restarts when the process runs"],
+  ["Starved processes", "Processes whose longest single wait exceeds a threshold (default 100)"],
+  ["CPU utilization, throughput", "Busy time / makespan; finished processes per 100 time units"],
+  ["Context switches", "Number of switches and total time spent switching"],
+  ["Jain's fairness index", "(Σx_{i})² / (n·Σx_{i}²), from 1/n (worst) to 1 (equal) [5]; reported for x = CPU / turnaround and for x = CPU / (CPU + waiting), which leaves I/O time out"],
+], [2.6, 6.8]);
+P(`Table ${tMet} defines the metrics. For waiting, turnaround and response time, each run reports the average and the maximum over its processes.`);
+H2("2.4 Hypotheses");
+P("Following the proposal and its review, expected results are stated as hypotheses to test:");
 NUMS([
-  "**H1.** AW-MLFQ gives much better response time than FCFS and SRTF on interactive and mixed workloads, close to RR.",
-  "**H2.** AW-MLFQ has lower average turnaround than RR on the mixed workload, because CPU-bound jobs get longer quanta in the lower queues.",
+  "**H1.** AW-MLFQ responds much faster than FCFS and SRTF on interactive and mixed workloads, close to RR.",
+  "**H2.** AW-MLFQ has lower average turnaround than RR on the mixed workload.",
   "**H3.** SRTF stays best for average waiting time on CPU-bound work.",
   "**H4.** AW-MLFQ makes more context switches than FCFS.",
-  "**H5.** Aging and the boost keep the longest wait bounded under overload, where fixed priority starves low-priority jobs.",
-  "**H6.** With the allotment rule, a process that blocks just before its quantum ends loses its top-queue position, while honest interactive processes are unaffected.",
+  "**H5.** Aging and the boost keep the longest wait bounded under overload, where fixed priority starves processes.",
+  "**H6.** With the allotment rule, a gaming process loses its top-queue position and honest interactive processes are unaffected.",
 ]);
 
 // ---------------------------------------------------------------- 3 background
 
 H1("3. Background and Related Concepts");
-H2("3.1 Processes, states and the CPU-I/O burst cycle");
-P("The operating system represents each process with a process control block (PCB) that holds its identity, state, scheduling information and accounting data [1]. A process moves between five states: New, Ready (waiting for the CPU), Running, Waiting (blocked, usually for I/O) and Terminated. Program execution alternates between CPU bursts and I/O bursts. Measurements of real systems show many short CPU bursts and a few long ones [1]; I/O-bound processes have short CPU bursts, CPU-bound processes have long ones. A scheduler that can tell the two apart can give the CPU quickly to interactive work, which uses it briefly and then blocks again.");
-H2("3.2 Scheduling criteria and preemption");
-P("The usual criteria are CPU utilization and throughput, which should be high, and turnaround, waiting and response time, which should be low [1]. A non-preemptive scheduler lets a process run until it blocks or finishes; a preemptive one can take the CPU away, either when a time quantum ends or when a more important process becomes ready. Preemption improves response time but costs context switches, in which the system saves and restores state and does no useful work.");
-H2("3.3 Classic scheduling algorithms");
-P("**FCFS** serves processes in arrival order. It is fair in a simple sense and has the fewest switches, but it suffers from the *convoy effect*: short processes wait behind one long process, which raises the average waiting time.");
-P("**SJF and SRTF.** Shortest-Job-First runs the process with the shortest next CPU burst, and its preemptive form, Shortest-Remaining-Time-First, preempts the running process when a new process needs less time. SJF is provably optimal for average waiting time [1], but the next burst length is unknown in practice and long jobs can starve when short ones keep arriving. Real systems estimate the next burst with an exponential average of past bursts:");
+P("**Processes and bursts.** The operating system keeps a process control block (PCB) for each process, which moves between the states New, Ready, Running, Waiting and Terminated [1]. Execution alternates CPU and I/O bursts. I/O-bound processes have short CPU bursts and CPU-bound processes long ones.");
+P("**Preemption.** A preemptive scheduler can take the CPU away when a quantum ends or a more important process becomes ready. This improves response time but costs context switches, which do no useful work.");
+P("**Classic algorithms [1].** FCFS runs processes in arrival order and suffers from the *convoy effect*, where short jobs wait behind a long one. SRTF runs the process with the least remaining time; it minimizes average waiting time but needs burst lengths in advance and can starve long jobs. RR gives each process a fixed quantum, and a common rule is that about 80% of bursts should fit in it. Priority scheduling can starve low priorities; the usual remedy is *aging*, raising a process's priority as it waits.");
+P("**Burst prediction.** The next burst can be estimated with an exponential average of past ones, where t_{n} is the last burst and α sets how quickly older history is forgotten [1]:");
 P("τ_{n+1} = α · t_{n} + (1 − α) · τ_{n}", { center: true, run: { italics: true } });
-P("where t_{n} is the length of the most recent burst and α (between 0 and 1) sets how fast the estimate forgets older history [1]. AW-MLFQ uses this estimate to place a process when it returns from I/O.");
-P("**Round Robin** gives each ready process a fixed time quantum in turn. A large quantum turns RR into FCFS, and a very small one wastes time on context switches. A common rule of thumb is that about 80 percent of CPU bursts should be shorter than the quantum [1]. AW-MLFQ applies this rule separately to each of its queues, which is the idea behind its adaptive quantum.");
-P("**Priority scheduling** runs the most important ready process first, preemptively in our case. Low-priority processes can starve; the standard remedy is *aging*, which raises the priority of a process the longer it waits [1].");
-H2("3.4 Multilevel feedback queues");
-P("A multilevel feedback queue keeps several ready queues with different priorities and moves processes between them based on observed behavior. The idea goes back to the Compatible Time-Sharing System [4]. Arpaci-Dusseau and Arpaci-Dusseau [2] state it as a small set of rules: run the highest non-empty queue, round robin within a queue, put new jobs in the top queue, lower a job's priority once it uses up its time allotment at a level, and after some period move every job to the top queue (the *priority boost*).");
-P("Three problems are well known [2]. Without the boost, a steady stream of interactive jobs can starve CPU-bound ones. A job that changes from CPU-bound to interactive stays at low priority unless something lifts it. And a job can *game* the scheduler: if demotion only happens when a whole quantum is used, a CPU-bound job that issues a tiny I/O request just before its quantum ends stays in the top queue forever. The fix in [2] is to account for the CPU time used at a level across bursts instead of per burst. Our allotment rule (Section 4.D) follows this idea but refills the allotment with time spent blocked, so that genuinely interactive jobs are never demoted by it.");
-P("Lower queues usually get longer quanta, because the processes there are CPU-bound and benefit from running longer with fewer switches. The Solaris time-sharing class encodes this in a dispatch table that gives each priority level its own quantum [9], and Windows raises the priority of a thread when its I/O completes [10]. AW-MLFQ follows the same pattern, and its adaptive quantum lets each queue's quantum follow the bursts that queue actually receives.");
-H2("3.5 Fairness and starvation");
-P("Jain's fairness index measures how evenly a resource is shared among n users: J = (Σx_{i})² / (n·Σx_{i}²), where x_{i} is the share each one receives. It ranges from 1/n (one user gets everything) to 1 (all equal) [5]. The value depends on the choice of xᵢ, which the proposal review asked us to specify; we report two versions (Section 4.D). Starvation is measured directly by the longest continuous time a process spends ready but not running, and by the number of processes whose longest wait exceeds a threshold.");
-H2("3.6 Discrete-event simulation");
-P("A discrete-event simulation keeps a list of future events ordered by time and jumps the clock from one event to the next, instead of advancing it one tick at a time [6]. Nothing changes between events, so the result is the same as a tick-by-tick simulation, but the cost depends on the number of events rather than on the length of simulated time. Two details matter for correctness. Events that happen at the same time must be processed in a fixed, documented order, or the outcome depends on accidents of the implementation. And events that become invalid, such as the planned end of a burst for a process that was preempted, must be recognized and skipped. Section 4.D describes how the engine handles both.");
-H2("3.7 Relation to this project");
-P("The four baselines implement the policies of Section 3.3 as described in [1]. AW-MLFQ starts from the MLFQ rules of [2] and adds three things from the rest of this section: the exponential burst estimate from SJF, the 80 percent rule from RR applied per queue, and an allotment rule against gaming. The simulator follows the event-list design of Section 3.6, and the evaluation uses the criteria of Section 3.2 and the fairness and starvation measures of Section 3.5.");
+P("**Multilevel feedback queues.** An MLFQ runs the highest non-empty queue, starts new jobs at the top, demotes jobs that use up their time, and periodically boosts all jobs back to the top [2]. Its known problems are starvation, jobs that change behavior, and *gaming*: a job that blocks just before its quantum ends is never demoted. The fix in [2] counts CPU time across bursts; our allotment rule (Section 4.D) refines it.");
+P("**Discrete-event simulation** jumps the clock from one event to the next instead of ticking [6]. Events at the same time need a fixed order, and events that are no longer valid must be skipped.");
 
 // ---------------------------------------------------------------- 4 design
 
 H1("4. Methodology and System Design");
-P("The system has two layers. The simulator is a C99 program, `sched`, that reads a workload, runs one or all five policies on it, and prints or exports the results. On top of it, two Python scripts run the experiments and draw the charts from the simulator's CSV output. This section describes the design; the implementation details and the experiments are covered in later sections.");
-
 H2("4.A Overall system architecture");
 const fArch = FIG(F("architecture.png"), "System architecture. Blue boxes are the C modules of the simulator, pink is our scheduler, green is the Python experiment layer and yellow marks outputs.");
-P(`Figure ${fArch} shows the components. The design is built around one simulation engine and one policy interface, so every scheduler runs on exactly the same engine and differs only in its decisions.`);
-BUL("**Command line and configuration (main.c)** reads options from the command line and from configuration files, validates them, loads or generates the workload, runs the selected policies and chooses the output format.");
-BUL("**Workload module (workload.c)** parses and validates workload files, reports errors with line numbers, saves workloads, and generates seeded random workloads of five types.");
-BUL("**Simulation engine (engine.c)** owns the simulated clock, the event heap, the process table, the ready set, the CPU state, the I/O model and the Gantt timeline. It never decides who runs: it asks the active policy.");
-BUL("**Policy interface (sim.h)** is a table of function pointers (Table 3). FCFS, SRTF, RR and PRIO are in sched_basic.c and AW-MLFQ is in sched_awmlfq.c.");
-BUL("**Metrics (metrics.c)** computes the metrics of Table 1 and runs the eight invariant checks.");
-BUL("**Report (report.c)** prints the ASCII Gantt chart, the per-process table, the summary and the comparison table, and exports CSV files.");
-BUL("**Experiment layer (Python).** experiments.py runs the simulator many times and writes per-run results and summaries; charts.py draws the figures from them.");
+P(`Figure ${fArch} shows the components. One engine runs every scheduler through one policy interface, so schedulers differ only in their decisions.`);
+BUL("**Front end** reads and validates options, loads or generates the workload and runs the policies.");
+BUL("**Workload module** parses, validates, saves and generates workloads.");
+BUL("**Simulation engine** owns the clock, events, process states, CPU, I/O and Gantt timeline. It never decides who runs; it asks the policy.");
+BUL("**Policies** are FCFS, SRTF, RR, PRIO and AW-MLFQ.");
+BUL("**Metrics** computes the metrics and runs the invariant checks.");
+BUL("**Report** prints Gantt charts with I/O periods and tables, and exports CSV.");
+BUL("**Experiment layer (Python)** runs the simulator many times and draws the charts.");
 
 H2("4.B System workflow");
-const fFlow = FIG(F("workflow.png"), "Workflow of one program run (left) and of the event loop inside one simulation (right).", 560);
-P(`Figure ${fFlow} shows how the system goes from input to output. The program reads and validates all options first, so a mistake is reported before any work is done. It then loads the workload file (or generates one from a seed) and runs each selected policy on its own copy of the same processes. For each policy, sim_run() resets every PCB, schedules one arrival event per process, lets the policy initialize its state, and schedules the first boost if the policy uses one.`);
-P("The event loop then repeats until every process has terminated. It removes the earliest event from the heap and sets the clock to its time. If the event belongs to a process that has since left the CPU, it is stale and is skipped. Otherwise the engine applies it: an arrival or an I/O completion makes a process ready, the end of a CPU burst sends the process to I/O or terminates it, a quantum expiry returns it to the ready set, the end of a context switch starts the chosen process, and a boost lets the policy reset its queues. Only after all events at the current time have been applied does the engine make one scheduling decision (dispatch): apply aging, preempt the running process if the policy says a ready process should replace it, and if the CPU is free, pick the best ready process and start a context switch to it.");
-P("Events at the same time are applied in a fixed order: I/O completion, arrival, CPU burst completion, quantum expiry, context switch completion, boost, and by lower process ID within the same type. Making the decision once, after all of them, means that a process returning from I/O and a process arriving at the same moment compete fairly, and that the result never depends on the order in which events happened to be inserted. When all processes have finished, the engine closes the Gantt timeline, the metrics module computes the results and runs the checks, and the report module prints them or writes one CSV row per policy.");
-const fStates = FIG(F("states.png"), "Process states and the transitions the engine allows. Any other transition is counted as an error and fails the valid-transitions check.", 600);
-P(`Figure ${fStates} shows the process life cycle as the engine implements it. Every state change goes through one function, which checks the transition against the allowed table and adds the time spent in the old state to the process's ready, running or I/O counter. These counters give the waiting time directly and feed the per-process conservation check.`);
+const fFlow = FIG(F("workflow.png"), "Workflow of one program run (left) and of the event loop inside one simulation (right).", 520);
+P(`Figure ${fFlow} shows the path from input to output. Options and workload are validated first. Each policy then runs on its own copy of the same processes. The event loop takes the earliest event, skips it if it is stale, and otherwise updates the process states. After all events at the current time have been handled, it makes one scheduling decision. When every process has finished, the metrics are computed, the checks run and the results are printed or exported.`);
+P("Events at the same time are handled in a fixed order: I/O completion, arrival, CPU burst end, quantum expiry, switch end, boost, and then by lower PID. The result therefore never depends on insertion order.");
+const fStates = FIG(F("states.png"), "Process states and the transitions the engine allows.", 540);
+P(`Figure ${fStates} shows the process life cycle. Any other transition is counted as an error and fails a check.`);
 
 H2("4.C Module description");
-TABLE("Modules, their files and their main responsibilities.", ["Module", "Files", "Responsibility and main functions"], [
-  ["Core types", "include/sim.h", "Proc (the PCB), Config, Event, Policy (the scheduler interface) and Sim (the whole simulation state)"],
-  ["Engine", "src/engine.c", "sim_run(), event heap (push, pop), set_state(), cpu_set(), make_ready(), begin_io(), start_running(), stop_running(), dispatch(), handle()"],
-  ["Baselines", "src/sched_basic.c", "FCFS, SRTF, RR and PRIO as Policy tables; policy_by_name()"],
-  ["AW-MLFQ", "src/sched_awmlfq.c", "classify(), enqueue(), allotment(), adapt(), aging(), boost(), percentile()"],
-  ["Workload", "src/workload.c, include/workload.h", "workload_parse(), workload_load(), workload_save(), workload_generate() with a splitmix64 generator"],
-  ["Metrics", "src/metrics.c, include/report.h", "metrics_compute(): averages, utilization, throughput, starvation, both Jain indices, eight checks"],
-  ["Report", "src/report.c", "print_gantt(), print_procs(), print_summary(), comparison table, write_csv(), CSV summary rows"],
-  ["Front end", "src/main.c", "Option parsing shared by the command line and config files, validation, policy selection, output"],
-  ["Experiments", "scripts/experiments.py, scripts/seeds.sh", "Policy comparison, parameter sweeps, ablation, repeated stress runs; mean and standard deviation"],
-  ["Charts", "scripts/charts.py", "Gantt charts, quantum trace, comparison, ablation, sweep and stress figures"],
-  ["Tests", "tests/test_sched.c, tests/cli_tests.sh", "84 unit checks and 42 command-line checks"],
-], [1.4, 2.4, 5.6]);
-P("**Process control block.** Each Proc record holds the static description of a process (ID, arrival, priority, burst list) and its run-time state: current state and since when, index and remaining time of the current burst, leftover quantum, a version number for stale-event detection, its FIFO position in the ready set, the AW-MLFQ fields (queue level, burst estimate τ, aging clock, allotment balance, the queue its current burst started in), and accounting fields (time ready, running and in I/O, first run, finish, longest single wait).");
-P("**Engine.** The event heap is a binary min-heap ordered by time, then event type, then process ID. The ready set is an array of pointers; to choose a process the engine scans it once and keeps the best according to the policy's comparison function. The CPU is always in one of three states, idle, switching or running, and every change of CPU state adds the elapsed time to the matching counter and appends a slice to the Gantt timeline (merging it with the previous slice when the same activity continues). I/O is independent by default: each process's I/O completes after its own I/O burst. With `--io=serial`, one device serves requests in FIFO order.");
-const tHooks = TABLE("The policy interface. Only cmp is required; a missing hook means the default behavior.", ["Hook", "Question it answers", "Default when absent"], [
-  ["cmp(a, b)", "Which of two ready processes should run first?", "required"],
-  ["preempts(cand, run)", "Should this ready process take the CPU from the running one?", "never (non-preemptive)"],
-  ["quantum(p)", "How long may p run before a quantum expiry?", "until its burst ends"],
-  ["enqueue(p, reason)", "A process is becoming ready (arrival, I/O return, preemption, quantum expiry): update its policy state", "nothing"],
-  ["burst_done(p)", "A CPU burst just completed", "nothing"],
-  ["boost()", "Periodic boost event", "no boost events"],
-  ["before_pick()", "Called before every scheduling decision", "nothing"],
-  ["init()", "Called once before the first event", "nothing"],
-], [2.0, 5.0, 2.4]);
-P(`Table ${tHooks} lists the hooks. A baseline policy needs at most three of them, which keeps each one a few lines long and easy to check. AW-MLFQ uses all eight.`);
-P("**Workload module.** The file format has one process per line: ID, arrival, priority and the burst list, with `#` comments. The parser rejects a wrong number of bursts, non-numeric values, negative arrival or priority, non-positive bursts, duplicate IDs, over-long lines and empty files, and reports the line number. The generator uses its own splitmix64 random number generator [7], so the same seed gives the same workload on any platform. It produces five types that match the workloads of the proposal: I/O-bound (short CPU bursts of 1 to 4 units, I/O of 6 to 20), CPU-bound (bursts of 20 to 60, arriving together to show the convoy effect), mixed (half of each), stress (mixed, in groups of 8 to 15 that arrive at the same instant, 110% load) and phase change (processes switch between short and long bursts halfway through). Arrival gaps are drawn so that the CPU load is close to a target, 70% for I/O-bound and 90% for mixed and phase change.");
-P("**Front end.** One function applies an option, whether it came from the command line or from a configuration file, so both accept exactly the same names. Options are applied left to right, so a flag after `--config` overrides the file. Integers must parse completely and lie in range; on/off and enumerated options accept only their listed values. The program exits with 1 on bad input and 2 if any run fails an invariant check.");
+const tMod = TABLE("Modules and their main functions.", ["Module", "Files", "Main contents"], [
+  ["Core types", "include/sim.h", "Proc (the PCB), Config, Event, Policy, Sim"],
+  ["Engine", "src/engine.c", "Event heap, state changes, dispatch, context switches, I/O"],
+  ["Baselines", "src/sched_basic.c", "FCFS, SRTF, RR, PRIO"],
+  ["AW-MLFQ", "src/sched_awmlfq.c", "classify, enqueue, allotment, adapt, aging, boost"],
+  ["Workload", "src/workload.c", "Parser with line-numbered errors, seeded generator"],
+  ["Metrics, report", "src/metrics.c, src/report.c", "Metrics, eight checks, Gantt chart, tables, CSV"],
+  ["Front end", "src/main.c", "Command line and configuration files"],
+  ["Experiments", "scripts/", "experiments.py, charts.py, seeds.sh"],
+  ["Tests", "tests/", "test_sched.c, cli_tests.sh"],
+], [1.6, 2.8, 5.0]);
+P(`Table ${tMod} lists the modules. Each has one responsibility.`);
+const tHooks = TABLE("The policy interface. Only cmp is required.", ["Hook", "Question it answers", "Default"], [
+  ["cmp(a, b)", "Which of two ready processes runs first?", "required"],
+  ["preempts(cand, run)", "Should this process take the CPU?", "never"],
+  ["quantum(p)", "How long may p run?", "to burst end"],
+  ["enqueue(p, reason)", "p becomes ready: update its policy state", "nothing"],
+  ["burst_done(p), boost(), before_pick(), init()", "React to a burst end, the boost, each decision, the start", "nothing"],
+], [3.2, 4.4, 1.8]);
+P(`Table ${tHooks} is the interface between the engine and a policy. A baseline needs at most three hooks; AW-MLFQ uses all eight.`);
 
 H2("4.D Algorithms and techniques");
 H3("D.1 Event-driven simulation");
 CODE([
-  "sim_run(processes, config, policy):",
-  "    reset every PCB; push ARRIVAL(a_i) for every process",
-  "    policy.init(); if policy has boost: push BOOST(boost interval)",
-  "    while some process is not terminated:",
-  "        e = pop earliest event             # (time, type, PID) order",
-  "        now = e.time",
-  "        if e is a CPU/quantum/switch event and e.version != proc.version:",
-  "            continue                         # stale: the process left the CPU",
-  "        handle(e)                            # state changes only, no decisions",
-  "        if the next event is at a later time:",
-  "            dispatch()                       # one decision per time step",
+  "while some process is not terminated:",
+  "    e = pop earliest event;  now = e.time     # (time, type, PID) order",
+  "    if e is stale: continue                   # e.version != proc.version",
+  "    handle(e)                                 # state changes only",
+  "    if the next event is later: dispatch()    # one decision per time",
   "",
   "dispatch():",
-  "    policy.before_pick()                     # AW-MLFQ aging",
-  "    if CPU is running and best ready process should preempt it:",
-  "        stop it (version++), return it to the ready set",
-  "    if CPU is idle and some process is ready:",
-  "        p = best ready process by policy.cmp",
-  "        if p differs from the last process: context switch for cs units, then run",
-  "        else: run p now",
-]);
-P("When a process starts running, the engine asks the policy for its quantum q (or uses the quantum it kept after a preemption) and schedules either the end of its burst or the end of its quantum, whichever comes first. If both happen at the same moment it counts as the end of the burst, so a process whose burst exactly fills its quantum is not demoted. When a process leaves the CPU for any reason, its version number is incremented; the events it had scheduled still sit in the heap, but they carry the old version and are skipped when they come up. This is cheaper and simpler than searching the heap to delete them.");
-P("A context switch is charged only when the dispatched process differs from the one that ran last, so a process that is re-dispatched right after its own quantum expiry pays nothing. The switch cannot be interrupted: processes that arrive during it wait in the ready set, and preemption is checked as soon as it ends. If a process is preempted at the very instant its switch ends, it has not run, so its waiting time simply continues.");
+  "    policy.before_pick()                      # AW-MLFQ aging",
+  "    if the best ready process should preempt: stop the running one",
+  "    if the CPU is idle: run the best ready process,",
+  "        after a context switch if it differs from the last one",
+], 17);
+P("When a process starts, the engine schedules the end of its burst or of its quantum, whichever is first; if they coincide it counts as a burst end. A process that leaves the CPU gets a new version number, which makes its pending events stale. A context switch cannot be interrupted: arrivals wait, and preemption is checked when it ends.");
 H3("D.2 Baseline policies");
-TABLE("How each baseline policy is expressed through the interface.", ["Policy", "cmp (who goes first)", "preempts", "quantum"], [
-  ["FCFS", "Earlier entry into the ready set", "no", "none (run to burst end)"],
-  ["SRTF", "Shorter remaining time in the current burst", "only if strictly shorter", "none"],
-  ["RR", "Earlier entry into the ready set", "no", "fixed, --quantum (default 4)"],
-  ["PRIO", "Lower priority number", "only if strictly more important", "none"],
-], [1.2, 3.4, 2.6, 2.4]);
-P("Every comparison falls back to the order of entry into the ready set and then to the lower process ID, so ties are always broken the same way. SRTF and PRIO preempt only for a strictly better process, which avoids switching back and forth between equal ones. Round Robin needs no preemption hook: its time slicing comes from the quantum expiry event.");
+const tBase = TABLE("The baseline policies. Ties go to the earlier ready process, then the lower PID.", ["Policy", "Runs first", "Preempts", "Quantum"], [
+  ["FCFS", "Earliest ready", "no", "none"],
+  ["SRTF", "Shortest remaining time", "if strictly shorter", "none"],
+  ["RR", "Earliest ready", "no", "fixed (default 4)"],
+  ["PRIO", "Lowest priority number", "if strictly more important", "none"],
+], [1.2, 3.2, 3.0, 2.0]);
+P(`Table ${tBase} gives the rules of the four baselines, which follow [1].`);
 H3("D.3 AW-MLFQ");
-const fAw = FIG(F("awmlfq.png"), "AW-MLFQ: three queues with strict priority, how processes move between them, and how each queue's quantum adapts.", 600);
-P(`Figure ${fAw} summarizes the scheduler. It has nq queues (three by default) with strict priority between them and FIFO order inside each. A ready process in a higher queue preempts a running process in a lower one. The queue a process goes to depends on why it is becoming ready:`);
-BUL("**New arrival:** queue 0, so that every new process gets a fast first response.");
-BUL("**Used its whole quantum:** one queue down. A process that keeps running to the end of its slice behaves like CPU-bound work.");
-BUL("**Preempted by a higher queue:** the front of its own queue, keeping the rest of its quantum, so that preemption does not cost it its turn.");
-BUL("**Back from I/O:** the queue chosen from its burst estimate τ, limited by the allotment rule below. After every completed CPU burst, τ = α·burst + (1 − α)·τ, with α = 0.5 and τ starting at the top-queue quantum. The process goes to the first queue whose current quantum is at least τ, or to the bottom queue.");
-P("**Allotment rule (anti-gaming).** Demotion on a full quantum alone can be gamed: a process that runs 3 units and blocks for 1, over and over, never uses a full quantum of 4 and so never leaves queue 0, while its τ stays at 3 and keeps classifying it as interactive. AW-MLFQ therefore keeps, for each process, a balance of CPU time used at its current level minus the time it has spent blocked since entering that level, never below zero. When the process returns from I/O, the balance is updated first. If it is still positive, the process has run more than it has waited, and it may not move up. If it has reached the level's quantum, the allotment is used up and the process moves one queue down, even though no single burst filled a quantum. A move to a new level, a boost or a promotion by aging starts a fresh balance.");
+const fAw = FIG(F("awmlfq.png"), "AW-MLFQ: three queues with strict priority, how processes move between them, and how each queue's quantum adapts.", 570);
+P(`Figure ${fAw} summarizes the scheduler. Queues have strict priority and are FIFO inside, and a higher queue preempts a lower one. A process that becomes ready is placed as follows:`);
+BUL("**New:** queue 0.");
+BUL("**Used its whole quantum:** one queue down.");
+BUL("**Preempted:** front of its own queue, keeping the rest of its quantum.");
+BUL("**Back from I/O:** the first queue whose quantum is at least τ, else the bottom queue, limited by the allotment rule. τ is updated after every completed CPU burst (Section 3).");
+P("**Allotment rule (anti-gaming).** For each process we keep a balance: CPU time used at its level minus time spent blocked, never below zero. While the balance is positive, returning from I/O cannot move the process up; when it reaches the level's quantum, the process is demoted. Interactive processes block longer than they run, so their balance returns to zero.");
 CODE([
   "on I/O return of p:",
-  "    target  = first queue whose quantum >= tau(p), else the bottom queue",
-  "    balance = max(0, balance + cpu_used_since_update - io_time_since_update)",
-  "    if balance > 0 and target < level:  target = level      # no promotion while owing",
-  "    if balance >= quantum(level):                            # allotment used up",
-  "        balance = quantum(level)",
-  "        if target == level and level is not the bottom:  target = level + 1",
-  "    if target != level:  move p to target (fresh balance)",
-]);
-P("A real interactive process blocks for longer than it runs (in our workloads, CPU bursts of 1 to 4 units and I/O of 6 to 20), so its balance returns to zero at every I/O completion and the rule never affects it. Unlike pure allotment accounting [2], which would also demote an interactive process after a few bursts until the next boost, the I/O refill targets only processes that use the CPU more than they wait.");
-P("**Adaptive quantum.** Each queue keeps the lengths of the last 20 completed CPU bursts that *started* in that queue. Every 10 such bursts, the queue's quantum is set to the 80th percentile of the remembered lengths (nearest-rank method), kept between the queue's base quantum and twice that value. With the default base quanta 4, 8 and 16, the limits are [4, 8], [8, 16] and [16, 32]. The aim is the RR rule of thumb from Section 3.3, applied per queue: about 80% of the bursts a queue receives should finish within one quantum, so that only the longer ones are demoted. The classifier uses the current quanta, so the queue boundaries move with them. Section 4.E explains why bursts are recorded in the queue where they started and why the quantum does not shrink below its base.");
-P("**Aging and boost.** Before every scheduling decision, each ready process moves up one queue for every full 50 units it has waited since it entered the ready set or was last aged. Every 200 units, a boost moves every unfinished process to queue 0. A process that is running when the boost fires moves to queue 0 but finishes the quantum it has already started; since no queue is above 0, nothing can preempt it. A process that is doing I/O during a boost is classified from τ as usual when it returns. Aging bounds the wait of a process in a busy system, and the boost lets a process whose behavior has changed from CPU-bound to interactive regain the top queue.");
-TABLE("AW-MLFQ parameters, their defaults and the command-line options that change them.", ["Parameter", "Default", "Option", "Notes"], [
-  ["Number of queues and base quanta", "3 queues: 4, 8, 16", "--queues=4,8,16", "up to 8 queues"],
-  ["EWMA weight α and initial τ", "0.5; initial τ = top quantum (4)", "--alpha", "0 ≤ α ≤ 1"],
-  ["Aging interval", "50 time units", "--aging", "0 turns aging off"],
-  ["Boost interval", "200 time units", "--boost", "0 turns the boost off"],
-  ["Adaptive quantum", "on", "--adapt", "off = fixed quanta, as in Phase 2"],
-  ["Percentile, history, recompute period", "80th, last 20 bursts, every 10 bursts", "--pct, --window, --every", "limits [base, 2 × base]"],
-  ["Allotment rule", "on", "--allot", "allotment = current quantum of the level"],
-], [2.8, 2.4, 2.0, 2.2]);
-H3("D.4 Metrics and invariant checks");
-P("Waiting, turnaround and response time are computed per process as in Table 1 and averaged. Jain's index is computed twice. The first version uses x_{i} = CPU time / turnaround, the share of its lifetime a process spent running, as stated in the proposal; it includes I/O time, so an I/O-heavy process scores low under any scheduler. The second uses x_{i} = CPU time / (CPU time + waiting time), the share of the time it wanted the CPU that it actually got, which isolates the scheduler's own fairness. A process counts as starved if its longest single wait exceeds the threshold (100 units by default); the measure restarts every time the process runs.");
-P("Every run is checked against eight conditions, and any failure is reported by name and makes the program exit with code 2:");
-NUMS([
-  "every process finished;",
-  "CPU busy time + idle time + switching time = makespan;",
-  "total busy time = the sum of all CPU bursts;",
-  "each process received exactly its own CPU time;",
-  "for each process, ready time + running time + I/O time = turnaround;",
-  "no process ran before it arrived;",
-  "every state change followed an allowed transition (Figure 3);",
-  "the Gantt timeline is contiguous from 0 to the makespan, with no gaps or overlaps.",
-]);
-P("These checks catch whole classes of bookkeeping errors, such as time counted twice, lost time, or a process run while blocked, that would otherwise only show up as slightly wrong averages.");
+  "    target  = first queue with quantum >= tau(p), else the bottom queue",
+  "    balance = max(0, balance + cpu_used - io_time)      # since last update",
+  "    if balance > 0 and target < level:  target = level  # no promotion",
+  "    if balance >= quantum(level) and target == level:",
+  "        target = level + 1 (if not the bottom)          # demote",
+  "    if target != level:  move p to target with a fresh balance",
+], 17);
+P("**Adaptive quantum.** Every 10 completed bursts that started in a queue, its quantum becomes the 80th percentile of the last 20 such bursts, kept between its base value q and 2q.");
+P("**Aging and boost.** Each ready process moves up one queue per 50 units of waiting. Every 200 units, all processes return to queue 0 with a fresh balance; a running process finishes the quantum it has started.");
+const tPar = TABLE("AW-MLFQ parameters.", ["Parameter", "Default", "Option"], [
+  ["Queues and base quanta", "3 queues: 4, 8, 16", "--queues"],
+  ["EWMA weight α; initial τ", "0.5; top quantum (4)", "--alpha"],
+  ["Aging and boost intervals", "50 and 200 (0 = off)", "--aging, --boost"],
+  ["Adaptive quantum", "on; limits [q, 2q]", "--adapt"],
+  ["Percentile, history, period", "80th, 20 bursts, every 10 bursts", "--pct, --window, --every"],
+  ["Allotment rule", "on", "--allot"],
+], [3.2, 3.6, 2.6]);
+P(`Table ${tPar} lists the parameters. All can be set on the command line or in a configuration file.`);
+H3("D.4 Invariant checks");
+P("Every run must satisfy eight conditions, otherwise the program reports the failed check and exits with code 2: (1) every process finished; (2) CPU busy + idle + switching time = makespan; (3) total busy time = sum of all CPU bursts; (4) each process received exactly its CPU time; (5) ready + running + I/O time = turnaround for each process; (6) no process ran before it arrived; (7) every state change was allowed; (8) the Gantt timeline has no gaps or overlaps.");
 
 H2("4.E Design decisions");
-TABLE("Main design decisions, the alternatives we considered, and why we chose as we did.", ["Decision", "Alternatives", "Reason for the choice"], [
-  ["C99 for the simulator", "Python (the proposal's plan)", "Closer to how a kernel scheduler is written (a struct per process as the PCB, function pointers as the policy interface); fast enough to run the whole test suite, including 750 simulations, in about 0.1 s. Python is kept for experiments and charts."],
-  ["Discrete-event engine", "Tick-by-tick loop", "Cost depends on the number of events, not on simulated time; exact integer times; same results."],
-  ["Binary heap for events", "Sorted list", "O(log n) insertion and removal; thousands of events per run."],
-  ["Version numbers for stale events", "Deleting events from the heap", "O(1) to invalidate; no search inside the heap."],
-  ["One ready array scanned with cmp", "A separate queue structure per policy", "One engine for all policies; each policy is only a comparison function. O(n) per decision is negligible for a few hundred processes."],
-  ["Fixed event order at equal times, one decision per time step", "Process events in insertion order", "Results do not depend on implementation accidents; ties are documented and testable."],
-  ["Independent I/O by default", "One shared FIFO device (the proposal's plan)", "With one device, I/O became the bottleneck on I/O-bound workloads (CPU utilization 24%) and all policies looked the same. The shared device remains available with --io=serial."],
-  ["Switch cost only when the process changes", "Charge every dispatch", "Re-dispatching the same process needs no state save or restore."],
-  ["Plain-text workloads and key=value config files", "JSON (the proposal's plan)", "Easier to write and read by hand for small test cases; no parser library needed in C."],
-  ["Own PRNG (splitmix64)", "C library rand()", "Identical workloads on every platform and compiler, so results reproduce exactly."],
-  ["Eight invariant checks on every run", "Checks only in tests", "A bookkeeping bug cannot produce silent wrong numbers in an experiment."],
-  ["Adaptive quantum: record bursts where they started", "Record where they finished (the Phase 2 wording)", "Measured: recording where bursts finish biases each queue toward bursts that already fit, so the quantum can only shrink; average wait on the I/O-bound workload rose 59%."],
-  ["Adaptive quantum limits [q, 2q]", "[q/2, 2q] (the Phase 2 specification)", "Measured: letting the top queue shrink demoted interactive bursts slightly longer than the new quantum and raised average wait on the I/O-bound workload by 30%, for no gain elsewhere."],
-  ["Allotment refilled by blocked time", "Pure allotment per level until the next boost [2]; no allotment", "Pure allotment also demotes honest interactive jobs; with the refill, honest workloads are unchanged (identical results on all 50 generated workloads of the ablation study) and the gaming process is demoted."],
-  ["Both aging and a boost", "Only one of them", "Aging bounds the wait of a ready process; the boost also lifts processes whose behavior changed. Each is configurable and can be turned off for experiments."],
-], [2.3, 2.3, 4.8], { size: 18 });
-P("Two of these decisions changed during Phase 3 because of measurements, which is how the proposal review asked us to treat improvements: as hypotheses. The adaptive quantum specified in the Phase 2 report recorded bursts in the queue where they completed and allowed each quantum to shrink to half its base value. Running it over ten seeds of all five workload types showed that it helped CPU-bound, stressed and phase-change workloads but made the I/O-bound workload clearly worse. The cause was a bias in the measurement: a queue only saw the bursts that already fit its quantum, so its percentile could only go down, and once the top quantum dropped to 3, the 4-unit interactive bursts were demoted every time. Recording each burst in the queue where it started, and keeping the quantum at or above its base, removed the problem. With these two changes, the adaptive quantum lowered AW-MLFQ's average waiting time on four of the five workload types and left the fifth unchanged.");
+const tDec = TABLE("Main design decisions and the alternatives considered.", ["Decision", "Alternative", "Reason"], [
+  ["C99", "Python (proposal)", "Closer to kernel code (struct as PCB, function pointers as interface) and fast"],
+  ["Discrete events in a binary heap", "Tick loop; sorted list", "Cost depends on events, not simulated time; O(log n) operations"],
+  ["Version numbers for stale events", "Delete events from the heap", "O(1), no search"],
+  ["One ready array scanned with cmp", "A queue structure per policy", "One engine for all policies; O(n) is fine at this size"],
+  ["Independent I/O by default", "One shared device (proposal)", "The shared device became the bottleneck (24% CPU utilization) and hid the schedulers; still available as --io=serial"],
+  ["Plain-text workloads and configs", "JSON (proposal)", "Easy to write by hand; no parser library in C"],
+  ["Own PRNG (splitmix64 [7])", "C rand()", "Same workloads on every platform"],
+  ["Record bursts where they start", "Where they finish (Phase 2)", "Recording at the finish biased quanta downward; I/O-bound waiting rose 59%"],
+  ["Quantum limits [q, 2q]", "[q/2, 2q] (Phase 2)", "Shrinking the top queue demoted interactive bursts; I/O-bound waiting rose 30%"],
+  ["Allotment refilled by blocked time", "Pure allotment [2]", "Pure allotment also demotes honest interactive jobs"],
+  ["Aging and boost together", "Only one", "Aging bounds each wait; the boost lifts processes that changed behavior"],
+], [2.7, 2.4, 4.3], { size: 18 });
+P(`Table ${tDec} gives the decisions. The two changes to the adaptive quantum came from measurements over ten seeds: the Phase 2 rules helped other workloads but hurt the I/O-bound one. With the new rules, the adaptive quantum lowers average waiting on four workload types and leaves I/O-bound unchanged.`);
 
-H2("4.F Operating systems concepts demonstrated");
-TABLE("Operating systems concepts and where the implementation demonstrates them.", ["Concept", "Where it appears"], [
-  ["Process control block", "Proc record in sim.h: identity, state, burst progress, scheduling fields, accounting"],
-  ["Process states and transitions", "New, Ready, Running, Waiting, Terminated; transitions checked against an allowed table (Figure 3)"],
-  ["CPU-I/O burst cycle", "Every process alternates CPU and I/O bursts, blocks for I/O and returns to the ready set"],
-  ["Dispatcher and context switch", "dispatch() and the switching CPU state; a configurable cost charged when the process changes, counted and shown in the Gantt chart"],
-  ["Preemptive and non-preemptive scheduling", "FCFS is non-preemptive; SRTF, PRIO and AW-MLFQ preempt; RR slices with a timer (quantum expiry event)"],
-  ["Time quantum selection", "Fixed in RR; per queue and adaptive in AW-MLFQ (80th percentile rule)"],
-  ["Burst prediction", "Exponential average τ, used by AW-MLFQ to classify processes returning from I/O"],
-  ["Multilevel feedback queues", "AW-MLFQ queues with demotion, classification, allotment, aging and boost"],
-  ["Starvation and aging", "Aging and boost in AW-MLFQ; starvation measured by longest single wait; a test with a steady stream of short jobs"],
-  ["I/O device and wait queue", "Independent I/O, or one device with a FIFO wait queue (--io=serial)"],
-  ["Scheduling criteria", "Waiting, turnaround and response time, utilization, throughput, switches, fairness (Table 1)"],
-  ["Interrupt-driven timing", "Timer (quantum expiry) and I/O completion modeled as events that cause a scheduling decision"],
-], [2.6, 6.8]);
+H2("4.F Operating systems concepts");
+const tOs = TABLE("Operating systems concepts demonstrated.", ["Concept", "Where it appears"], [
+  ["PCB and process states", "Proc record; five states with checked transitions"],
+  ["CPU-I/O burst cycle, blocking", "Processes block for I/O and return to the ready set"],
+  ["Dispatcher and context switch", "dispatch(); configurable switch cost shown in the Gantt chart"],
+  ["Preemption and time quantum", "SRTF, PRIO and AW-MLFQ preempt; RR and AW-MLFQ use a timer event"],
+  ["Burst prediction", "Exponential average τ in AW-MLFQ"],
+  ["Multilevel feedback queues", "AW-MLFQ"],
+  ["Starvation and aging", "Aging, boost, longest-wait metric, starvation test"],
+  ["I/O wait queue", "FIFO device with --io=serial"],
+  ["Scheduling criteria, fairness", "Metrics and Jain's index"],
+], [3.2, 6.2]);
+P(`Table ${tOs} maps each concept to the implementation.`);
 
 H2("4.G Assumptions and constraints");
-BUL("One CPU and no multithreading inside a process. Multicore scheduling, load balancing and processor affinity are out of scope.");
-BUL("Burst lengths are fixed in the input and known to the simulator. Only SRTF uses the remaining burst length; AW-MLFQ sees only completed bursts, as a real scheduler would.");
-BUL("Time is discrete (integer units); all bursts are at least 1 unit.");
-BUL("A context switch has a constant cost and cannot be interrupted. Cache and TLB effects of switching are not modeled.");
-BUL("Scheduling decisions take no time, apart from the context-switch cost.");
-BUL("I/O is independent per process by default (each process has its own device); the shared FIFO device is an option. There is no I/O scheduling beyond FIFO.");
-BUL("A process's priority is static; only AW-MLFQ moves processes between queues.");
-BUL("No process creation or termination during the run other than arrival and completion; no inter-process communication or synchronization.");
-BUL("Limits: up to 64 bursts per process, 8 queues, a history window of 64 bursts, and 100,000 generated processes. Generated workloads use uniform random burst lengths within the ranges given in Section 4.C, which are simpler than measured real distributions.");
+BUL("One CPU, single-threaded processes, integer time units, static priorities.");
+BUL("Burst lengths are fixed in the input. Only SRTF uses the remaining time; AW-MLFQ sees completed bursts only.");
+BUL("A context switch has a constant cost. Cache effects and the time of the decision itself are not modeled.");
+BUL("No process communication or synchronization, and no I/O scheduling beyond FIFO.");
+BUL("Generated burst lengths are uniform, which is simpler than real distributions.");
+BUL("Limits: 63 bursts per process, 8 queues, 100,000 generated processes, durations of 1,000,000 units and runs of 1,000,000,000 units.");
 
-H2("4.H Changes from the proposal and response to the proposal review");
-P("Table 8 lists what changed since the approved proposal and the Phase 2 report. The six modules and the policy interface are the same as in the proposal; the changes concern the language, file formats, the I/O default, and two refinements of the adaptive quantum that our measurements called for. All Phase 2 features still work, and the Phase 2 configuration of AW-MLFQ is available as configs/phase2_fixed.conf, which reproduces every Phase 2 number exactly.");
-TABLE("Changes since the proposal and the Phase 2 report.", ["Item", "Before", "Now, and why"], [
-  ["Language and tests", "Python 3 with pytest (proposal)", "C99 with our own C test program and a shell script for the command line (Section 4.E). Python is used for experiments and charts."],
-  ["Workload and config format", "JSON files (proposal)", "Plain text workloads; key=value config files with the same names as the command-line options"],
-  ["I/O model", "One shared I/O device (proposal)", "Independent I/O by default; the shared device is --io=serial (Section 4.E)"],
-  ["Adaptive quantum", "Planned in Phase 2: bursts recorded where they finished, limits [q/2, 2q]", "Implemented in Phase 3: bursts recorded where they started, limits [q, 2q] (Section 4.E)"],
-  ["Gaming", "Named as a risk in the proposal; confirmed in Phase 2", "Allotment rule with I/O refill (Section 4.D)"],
-  ["Fairness", "Jain's index over CPU / turnaround", "Kept, plus a second index over CPU / (CPU + waiting)"],
-  ["Experiments", "One workload type, 10 seeds (Phase 2)", "All five types, 10 seeds, parameter sweeps, ablation and repeated stress runs"],
-], [2.0, 3.0, 4.4]);
-P("The proposal review raised six points. Table 9 shows where each one is answered.");
-TABLE("Response to the proposal review.", ["Review point", "How the final design answers it"], [
-  ["1. Specify the EWMA α and initial estimate, quantum limits, percentile sample size, when quanta are recomputed, and how new and returning processes are classified", "α = 0.5, initial τ = top-queue quantum; limits [q, 2q]; last 20 bursts per queue, recomputed every 10 bursts that started in that queue; new processes enter queue 0, returning ones go to the queue chosen by τ and the allotment rule (Section 4.D, Table 5)"],
-  ["2. Tie-breaking, event precedence, invalidation of stale events", "Fixed event order at equal times, then PID; one decision per time step; FIFO then PID in the ready set; version numbers for stale events (Sections 4.B, 4.D)"],
-  ["3. Serial or independent I/O; arrivals during a context switch; whether a preempted job keeps its quantum", "Independent by default, serial as an option; the switch is not interruptible and arrivals wait; a preempted AW-MLFQ process keeps its leftover quantum and goes to the front of its queue (Section 4.D)"],
-  ["4. Jain's index inputs; starvation threshold and reset; long processes must still progress under sustained short arrivals", "Two Jain indices with stated inputs; threshold 100 by default, measure resets when the process runs; a test runs one long job against 100 short ones: its longest wait is 300 under PRIO and 51 under AW-MLFQ (Section 4.D)"],
-  ["5. Conservation checks, per-process CPU service, valid transitions, input validation tests", "Eight checks on every run, including all of these (Section 4.D); invalid files and options are covered by 6 unit and 30 command-line tests"],
-  ["6. Multiple seeds, repeated stress runs; treat improvements as hypotheses and report trade-offs", "All five workload types over 10 seeds with mean and standard deviation and win counts; stress runs at 60, 120 and 240 processes; ablation of each AW-MLFQ feature; hypotheses H1 to H6 (Section 2.5)"],
-], [3.6, 5.8], { size: 18 });
+H2("4.H Changes from the proposal and response to the review");
+const tChg = TABLE("Changes since the proposal and the Phase 2 report.", ["Item", "Before", "Now"], [
+  ["Language, tests", "Python, pytest (proposal)", "C99 with a C test program and a shell script; Python for experiments"],
+  ["File formats", "JSON (proposal)", "Plain-text workloads, key=value configs"],
+  ["I/O model", "One shared device (proposal)", "Independent by default; --io=serial"],
+  ["Adaptive quantum", "Planned: record at finish, [q/2, 2q]", "Record at start, [q, 2q]"],
+  ["Gaming", "Named as a risk", "Allotment rule"],
+  ["Fairness", "Jain across process groups (proposal)", "Jain over all processes, with two definitions of x. Groups are unclear when processes change behavior (W5)"],
+], [2.0, 3.4, 4.0]);
+P(`Table ${tChg} lists the changes; the reasons are in Section 4.E. All Phase 2 features still work, and configs/phase2_fixed.conf reproduces the Phase 2 version of AW-MLFQ.`);
+const tRev = TABLE("Response to the proposal review.", ["Review point", "Answer"], [
+  ["1. EWMA, quantum limits, sample size, recomputation, classification", "Section 4.D.3 and the AW-MLFQ parameter table"],
+  ["2. Ties, event order, stale events", "Fixed order, then PID; version numbers (4.B, 4.D.1)"],
+  ["3. I/O model, arrivals during a switch, retained quantum", "Independent or serial; arrivals wait; a preempted job keeps its quantum (4.D)"],
+  ["4. Jain inputs, starvation rules, sustained short arrivals", "Defined in 2.3; in the starvation test the long job waits 300 under PRIO and 51 under AW-MLFQ (6.D)"],
+  ["5. Conservation checks, input validation tests", "Eight checks per run (4.D.4); 13 invalid workloads and 45 failing commands (6.D)"],
+  ["6. Multiple seeds, stress runs, hypotheses and trade-offs", "Ten seeds, repeated stress runs, H1 to H6 (2.4, 6.E, 7)"],
+], [4.2, 5.2]);
+P(`Table ${tRev} shows where each point of the review is answered.`);
 
-// ---------------------------------------------------------------- remaining sections (to be written)
+// ---------------------------------------------------------------- 5 implementation
 
-const TODO = (t) => body.push(new Paragraph({ spacing: { after: 160 }, children: [new TextRun({ text: t, italics: true, color: "A05A00" })] }));
+// LISTING(caption, [lines]): numbered code or program output; size 15 fits 100 columns.
+let listNo = 0;
+function LISTING(caption, lines, size = 16) {
+  listNo++;
+  body.push(new Paragraph({ keepNext: true, spacing: { before: 160, after: 60 },
+    children: [new TextRun({ text: `Listing ${listNo}. `, bold: true, size: 20 }), ...runs(caption, { size: 20, color: MUTED })] }));
+  CODE(lines, size);
+  return listNo;
+}
+
 H1("5. Implementation Details");
-TODO("[To be written: how the design was translated into code, key data structures in practice, build and run instructions, screenshots of the program running.]");
+P("The simulator is about 1,700 lines of C99 using only the standard library, and it compiles without warnings under `-Wall -Wextra`. Experiments and charts are in Python.");
+H2("5.1 Data structures");
+BUL("**PCB** (`Proc`) holds the input (ID, arrival, priority, bursts), the run-time state (current burst, remaining time, leftover quantum, version, FIFO position), the AW-MLFQ fields (queue, τ, allotment balance) and the accounting (time ready, running and in I/O).");
+BUL("**Event heap** is an array-based binary min-heap. Event types are declared in order of precedence, so comparing enum values gives the fixed order.");
+BUL("**Ready set** is one array of PCB pointers. An AW-MLFQ queue is just the `level` field, compared before the FIFO position.");
+BUL("**Burst history** is one ring buffer per queue.");
+H2("5.2 Engine");
+const lLoop = LISTING("Main loop of the engine (`sim_run()` in `src/engine.c`).", [
+  "while (s->done < s->n) {",
+  "    if (s->nheap == 0) { /* report the error */ return SIM_STUCK; }",
+  "    Event e = pop(s);",
+  "    if (e.time > MAX_TIME) return SIM_TOO_LONG;",
+  "    s->now = e.time;",
+  "    handle(s, e);",
+  "    if (s->nheap == 0 || s->heap[0].time != s->now) dispatch(s);",
+  "}",
+]);
+P(`Listing ${lLoop} is the core of the simulator. \`handle()\` skips stale events and applies the others, and \`dispatch()\` runs only after the last event at the current time. All state changes go through \`set_state()\`, which checks the transition and adds the elapsed time to the process's ready, running or I/O counter. \`cpu_set()\` does the same for the CPU and records the Gantt slice. I/O periods are recorded when they end, separately because they may overlap.`);
+H2("5.3 Schedulers");
+const lSrtf = LISTING("SRTF, complete (`src/sched_basic.c`).", [
+  "static int srtf_cmp(const Sim *s, const Proc *a, const Proc *b)",
+  "{",
+  "    int ra = sim_remaining(s, a), rb = sim_remaining(s, b);",
+  "    return ra != rb ? ra - rb : seq_cmp(a, b);",
+  "}",
+  "static int srtf_preempts(const Sim *s, const Proc *cand, const Proc *run)",
+  "{",
+  "    return sim_remaining(s, cand) < sim_remaining(s, run);",
+  "}",
+  "const Policy POL_SRTF = { \"SRTF\", srtf_cmp, srtf_preempts, NULL, NULL, NULL, NULL, NULL, NULL };",
+]);
+P(`A policy is a structure of function pointers, as in the Linux scheduling classes [8]. Listing ${lSrtf} shows a whole baseline. In AW-MLFQ, \`enqueue()\` receives the reason a process became ready and applies the rules of Section 4.D.3. The allotment uses the difference in CPU and I/O time since the last update, and aging is computed before each decision, so neither needs extra events.`);
+H2("5.4 Workloads and error handling");
+P("The parser validates every line before anything runs and reports the first problem with its line number. Options from the command line and from configuration files go through the same function and are validated together. Errors go to standard error. The exit code is 0 for success, 1 for bad input, bad options or unwritable output, and 2 for a failed invariant check. The limits of Section 4.G keep the clock from overflowing.");
+H2("5.5 Building and running");
+CODE([
+  "make                                                       # builds ./sched",
+  "make test                                                  # all tests",
+  "./sched --algo=AWMLFQ --input=workloads/demo.txt --table   # one policy, full report",
+  "./sched --algo=ALL --input=workloads/w3_mixed.txt          # compare all five",
+  "./sched --algo=ALL --gen=mixed --n=30 --seed=7             # generated workload",
+], 16);
+const lDemo = LISTING("AW-MLFQ on the five-process demo workload (header omitted, one line wrapped).", [
+  "Gantt chart (cs = context switch):",
+  "  | cs  | P1  | cs  | P2  | cs  | P3  | cs  | P4  | cs  | P5  | cs  | P2  | cs  |",
+  "  0     1     5     6     8     9     13    14    17    18    19    20    22    23",
+  "  | P4  | cs  | P5  | cs  | P2  | cs  | P1  | cs  | P5  | cs  | P3  | cs  | P1  |",
+  "  23    26    28    29    30    32    33    37    38    39    40    48    49    55",
+  "I/O periods (start-end):",
+  "  P1      37-41",
+  "  P2      8-14  22-28",
+  "  P4      17-22",
+  "  P5      19-27  29-37",
+  "  PID Arrive  Prio    CPU Finish    TAT   Wait   Resp     IO MaxWait",
+  "    1      0     3     14     55     55     37      1      4      28",
+  "    2      1     1      6     32     31     13      5     12       6",
+  "    3      2     4     12     48     46     34      7      0      27",
+  "    4      4     2      6     26     22     11     10      5      10",
+  "    5      6     0      3     39     33     14     12     16      12",
+  "Avg waiting 21.80 | Avg turnaround 37.40 | Avg response 7.00",
+  "Max waiting 37 | Max turnaround 55 | Max response 12",
+  "Makespan 55 = busy 41 + idle 0 + switching 14 | CPU util 74.5% | Throughput 9.09 /100t",
+  "Context switches 14 | Preemptions 1 | Max single wait 28 | Starved (wait > 100) 0",
+  "Jain's index: 0.910 over CPU/turnaround, 0.956 over CPU/(CPU+waiting)",
+  "AW-MLFQ quanta: start 4,8,16 -> end 4,8,16",
+  "    (adaptive: p80 of last 20 bursts, recomputed 1 times) | allotment on",
+  "Checks: all 8 passed",
+], 15);
+P(`Listing ${lDemo} shows a run. P1 and P3 use a full quantum (t = 5 and t = 13) and drop to queue 1, so P4 runs before them when its I/O ends at t = 22. At t = 27, P5 returns from I/O just as the switch to P1 ends and preempts it, which is why that switching slice lasts from 26 to 28.`);
+H2("5.6 Challenges");
+BUL("**Quantum that could only shrink:** fixed by recording bursts where they start (Section 4.E).");
+BUL("**Preemption at the end of a switch:** the process has not run, so its wait must not restart.");
+BUL("**Extreme input:** very large values overflowed the clock, and `--alpha=nan` passed the range check. Both are now rejected and tested.");
+
+// ---------------------------------------------------------------- 6 setup and testing
+
 H1("6. Experimental Setup and Testing Methodology");
-TODO("[To be written: A. hardware, B. software, C. workloads W1 to W5 and the gaming workload, D. test scenarios (normal, boundary, error), F. metrics, G. reproducibility (make experiments, seeds 1 to 10).]");
+H2("6.A Hardware environment");
+P("Laptop with an AMD Ryzen 7 5800H (8 cores, 3.2 GHz) and 16 GB of memory. All results are in simulated time and deterministic, so the hardware affects only how long the experiments take (about 15 seconds).");
+H2("6.B Software environment");
+const tSw = TABLE("Software environments.", ["Item", "Windows", "Linux"], [
+  ["System", "Windows 11 Home (build 26300)", "Ubuntu 24.04 (WSL2)"],
+  ["Compiler", "gcc 16.2.0 (MSYS2), -O2", "clang 22.1 (zig 0.17.1, cross-compiled), undefined-behavior sanitizer"],
+  ["Build and shell", "GNU Make 4.4.1, Git Bash", "sh"],
+  ["Python, matplotlib", "3.13.11, 3.11.2", "3.12.3, not needed"],
+], [2.0, 3.4, 4.0]);
+P(`All tests pass in both environments of Table ${tSw}. The sanitizer stops the Linux build on faults such as integer overflow.`);
+H2("6.C Test inputs and workloads");
+const tWl = TABLE("Generated workloads (lengths in time units, uniform).", ["Type", "Processes", "CPU bursts", "I/O bursts", "Arrivals"], [
+  ["W1 CPU-bound", "30", "20 to 60", "4 to 10", "0 to 8 units apart"],
+  ["W2 I/O-bound", "30", "1 to 4", "6 to 20", "70% CPU load"],
+  ["W3 mixed", "30", "W1 or W2 type", "as W1 or W2", "90% CPU load"],
+  ["W4 stress", "120", "as W3", "as W3", "groups of 8 to 15 at once, 110% load"],
+  ["W5 phase change", "30", "3 short then 3 long, or the reverse", "6 to 20 after short, 4 to 10 after long", "90% CPU load"],
+], [1.8, 1.2, 2.2, 2.2, 2.4], { size: 18 });
+P(`Table ${tWl} gives the five workload types. Seeds 1 to 10 give 50 workloads, and every policy runs on all of them. Priorities are random from 0 to 9. The archive also has one fixed file per type, \`demo.txt\` for hand checking, and \`gaming.txt\`, in which P1 runs 3 units and blocks for 1 repeatedly to stay below the quantum of 4.`);
+H2("6.D Test scenarios");
+P("`make test` runs 193 checks: 129 in C and 64 on the command line. The expected values of the small cases are worked out by hand. For example, with arrivals 0, 1, 2, 3 and bursts 8, 4, 9, 5, SRTF runs P1 (0-1), P2 (1-5), P4 (5-10), P1 (10-17), P3 (17-26). The waits are 9, 0, 15 and 2, with an average of 6.5.");
+const tNorm = TABLE("Normal scenarios (all pass).", ["Scenario", "Expected result"], [
+  ["FCFS, bursts 24, 3, 3", "Waits 0, 24, 27 (convoy effect)"],
+  ["RR, quantum 4, same input", "Waits 6, 4, 7"],
+  ["SRTF, the example above", "Average wait 6.5"],
+  ["PRIO, three arrivals", "Finish at 10, 4, 6; one preemption"],
+  ["CPU 3, I/O 4, CPU 2, switch cost 1", "Finish at 10; busy 5, idle 4, switching 1"],
+  ["Two I/O processes, serial and independent", "P2 finishes at 13 and at 10"],
+  ["I/O periods and maximum times", "Same two processes: P1 2-7 and P2 4-9 (independent), P2 7-12 (serial); FCFS maximum turnaround 30"],
+  ["AW-MLFQ mechanisms, one by one", "Demotion, kept quantum, classification, adaptive quantum, aging and boost as specified"],
+  ["Gaming input, allotment off and on", "Gamer finishes at 60 and 98; honest job's longest wait 52 and 20"],
+], [4.4, 5.0]);
+const tBound = TABLE("Boundary scenarios (all pass).", ["Scenario", "Expected result"], [
+  ["Idle gap before the first arrival; a single process", "Idle time counted; same schedule under all policies"],
+  ["Simultaneous arrivals; ties in SRTF and PRIO", "Lower PID or FIFO order; no preemption"],
+  ["Burst exactly equal to the quantum", "No demotion"],
+  ["Arrival during a context switch", "Waits until the switch ends"],
+  ["RR with a very large quantum", "Identical to FCFS"],
+  ["Largest accepted values; run of exactly 1,000,000,000 units", "Accepted; anything larger is rejected"],
+  ["Starvation: one long job against 100 short ones", "Longest wait 300 under PRIO, 51 under AW-MLFQ"],
+  ["Stress with 1000 processes", "All invariants hold for all policies"],
+], [4.8, 4.6]);
+const tError = TABLE("Error scenarios. Each must give a message and exit code 1 (all pass).", ["Group", "Cases"], [
+  ["Workload files", "Wrong burst count, missing fields, negative, zero or too large values, duplicate PID, not a number, empty, missing or not a text file"],
+  ["Options", "Unknown names, not a number, out of range, missing or conflicting"],
+  ["Configuration files", "Missing, bad value (line reported), nested"],
+  ["Output and run time", "File cannot be written; simulated time over the limit"],
+], [2.2, 7.2]);
+P(`Tables ${tNorm}, ${tBound} and ${tError} summarize the scenarios. In addition, 750 generated runs must pass all invariants, and the allotment rule is compared on and off over the 50 workloads: all schedules are identical with fixed quanta and 49 with adaptive quanta. The command-line tests were also run on the version before the last fixes, where 15 checks failed, which shows that they detect the faults.`);
+H2("6.E Experiments");
+const tExp = TABLE("Experiments, each with seeds 1 to 10.", ["Experiment", "What varies", "Runs"], [
+  ["Policy comparison", "5 policies, 5 workload types", "250"],
+  ["Parameter studies (W3, W4, W5)", "Queue count, base quantum, aging, boost, α, percentile, one at a time", "900"],
+  ["Switch cost (W3, W4, W5)", "5 policies, cs = 0, 1, 2, 5", "600"],
+  ["Ablation", "AW-MLFQ features on and off, 5 workload types", "250"],
+  ["Repeated stress", "5 policies, 60, 120 and 240 processes", "150"],
+], [3.0, 5.2, 1.2]);
+P(`Table ${tExp} lists the experiments. Defaults are cs = 1, independent I/O and an RR quantum of 4. A run that fails an invariant check stops the experiment.`);
+H2("6.F Evaluation metrics");
+P(`We report the mean and sample standard deviation of the metrics in Table ${tMet} over the ten seeds. Workloads vary between seeds, so we also count on how many seeds AW-MLFQ beats each baseline on the same workload, and treat a difference as established only if it holds on nearly all of them.`);
+H2("6.G Reproducibility");
+CODE([
+  "make && make test                     # build and test",
+  "make experiments                      # writes results/*.csv",
+  "pip install -r requirements.txt       # matplotlib",
+  "make charts                           # writes results/figures/*.png",
+], 16);
+P("These commands reproduce everything from the source archive. We regenerated the 14 result files on Windows and on Linux, and all were byte-identical to those in the archive.");
+
+// ---------------------------------------------------------------- 7 results
+
+const R = (name) => path.join(ROOT, "results", "figures", name);
 H1("7. Results");
-TODO("[To be written from results/ and results/figures/: policy comparison, hypotheses H1 to H6, ablation, parameter studies, stress runs, gaming test.]");
+P("All values are in simulated time units and are means over ten seeds, unless stated otherwise. Every run passed all eight invariant checks.");
+
+H2("7.1 Example schedules");
+const gDemo = FIG(R("gantt_demo.png"), "The demo workload under each policy: CPU timeline (thick bars, gray is a context switch) and I/O periods (thin bars).", 470);
+P(`Figure ${gDemo} shows actual schedules. FCFS runs P3's whole burst of 12 units at once, RR and AW-MLFQ slice the long jobs, and SRTF and PRIO finish P3 last.`);
+
+H2("7.2 Policy comparison");
+const tCmp = TABLE("Average waiting / average response time (lowest of each in bold).", ["Workload", "FCFS", "SRTF", "RR", "PRIO", "AW-MLFQ"], [
+  ["W1 CPU-bound", "2584 / 595", "1882 / 1061", "3545 / 70", "**1804** / 1517", "3288 / **64**"],
+  ["W2 I/O-bound", "**46** / **7.8**", "57 / 9.6", "**46** / **7.8**", "75 / 15.6", "**46** / **7.8**"],
+  ["W3 mixed", "263 / 53.5", "**132** / 36.5", "331 / 15.4", "210 / 72.7", "224 / **4.1**"],
+  ["W4 stress", "1765 / 372", "**705** / 279", "2153 / **106**", "1202 / 718", "1901 / 111"],
+  ["W5 phase change", "267 / 46.6", "**203** / 25.7", "685 / 18.0", "254 / 51.2", "444 / **6.2**"],
+], [1.9, 1.5, 1.6, 1.5, 1.6, 1.6], { size: 18 });
+const gWait = FIG(R("compare_wait.png"), "Average waiting time by workload (mean and standard deviation over ten seeds).", 480);
+const gResp = FIG(R("compare_response.png"), "Average response time by workload (mean and standard deviation over ten seeds).", 480);
+const gMax = FIG(R("compare_maxwait.png"), "Longest single wait by workload (mean and standard deviation over ten seeds).", 480);
+BUL(`**Response (Table ${tCmp}, Figure ${gResp}).** AW-MLFQ is best on W1, W3 and W5, on all ten seeds against every baseline. On W4 it is close to RR (better on 4 of 10 seeds).`);
+BUL(`**Waiting (Figure ${gWait}).** AW-MLFQ beats RR on all ten seeds of W1, W3, W4 and W5. SRTF is lowest on W3, W4 and W5 on all seeds. Against FCFS, AW-MLFQ wins on 8 of 10 seeds on W3 but loses on W1 and W5 on all seeds and on W4 on 7 of 10. PRIO also waits less than AW-MLFQ on W1, W4 and W5 on all seeds, and on 5 of 10 on W3.`);
+BUL(`**Longest wait (Figure ${gMax}).** AW-MLFQ is far below SRTF and PRIO on all seeds (W3: 85 against 719 and 842). RR is lower still (43), because every process gets a turn in each round.`);
+BUL("**W2.** Every burst fits in one quantum, so FCFS, RR and AW-MLFQ give identical schedules.");
+const tMix = TABLE("W3 mixed in detail (mean ± standard deviation).", ["Metric", "FCFS", "SRTF", "RR", "PRIO", "AW-MLFQ"], [
+  ["Avg. turnaround", "373 ± 116", "241 ± 57", "441 ± 123", "319 ± 41", "333 ± 104"],
+  ["Max. turnaround", "897 ± 274", "1100 ± 407", "1252 ± 228", "1366 ± 205", "1099 ± 288"],
+  ["Max. response", "158 ± 61", "445 ± 370", "38 ± 10", "745 ± 396", "28 ± 16"],
+  ["Starved processes (of 30)", "12.2", "5.5", "0", "7.9", "0.5"],
+  ["CPU utilization (%)", "82.4", "81.9", "75.3", "81.6", "79.8"],
+  ["Throughput (per 100 units)", "1.13", "1.12", "1.03", "1.12", "1.09"],
+  ["Context switches", "117", "182", "484", "169", "288"],
+  ["Jain, CPU / turnaround", "0.53", "0.69", "0.53", "0.56", "0.63"],
+  ["Jain, CPU / (CPU + waiting)", "0.54", "0.88", "0.58", "0.65", "0.75"],
+], [2.6, 1.4, 1.5, 1.5, 1.5, 1.5], { size: 18 });
+P(`Table ${tMix} shows the cost on the main workload: AW-MLFQ makes 2.5 times as many switches as FCFS, but 40% fewer than RR, and it loses 2.6 points of CPU utilization to FCFS. Its fairness is second to SRTF on both indices.`);
+
+H2("7.3 Ablation");
+const gAbl = FIG(R("ablation.png"), "AW-MLFQ variants relative to the fixed-quantum Phase 2 version (100 = same).", 600);
+P(`Figure ${gAbl} shows the effect of each feature:`);
+BUL("**Adaptive quantum** lowers average waiting by 7% on W1, 4% on W3, 6% on W4 and 10% on W5, with 7 to 33% fewer switches. It raises response time on W3 (3.1 to 4.1), W4 (97 to 111) and W5 (2.6 to 6.2), and the longest wait on W1 (146 to 254), W4 (209 to 268) and W5 (72 to 91).");
+BUL("**Allotment** leaves these workloads unchanged, except one W5 seed together with adaptive quanta.");
+BUL("**Aging and boost** are the price of bounded waits. Without them waiting drops by 15% on W3 and 40% on W4, but the longest wait rises from 85 to 189 and from 268 to 849.");
+const gQ = FIG(R("quanta_trace.png"), "Adaptive quanta over time on two sample workloads.", 480);
+P(`Figure ${gQ} shows the quanta adapting. The bottom queue, which receives the long bursts, grows from 16 to its limit of 32, and the top queue moves between its limits of 4 and 8.`);
+
+H2("7.4 Parameter studies");
+const gAge = FIG(R("sweep_aging.png"), "Effect of the aging interval on AW-MLFQ (log scale).", 560);
+const gCs = FIG(R("sweep_cs.png"), "Effect of the context-switch cost on W3 mixed.", 480);
+BUL(`**Aging (Figure ${gAge}).** Under overload, an interval of 50 lifts most waiting processes to queue 0 and AW-MLFQ approaches RR. With 200, W4 improves in waiting (1901 to 1616) and response (111 to 67) at the same longest wait, but on W3 the longest wait rises from 85 to 128. We keep 50 as the default because it protects the main workload. Values of 200 or more equal no aging, since the boost every 200 units resets the aging clock.`);
+BUL(`**Switch cost (Figure ${gCs}).** AW-MLFQ waits less than FCFS at cs = 0 and 1 (119 against 216, 224 against 263) but more at cs = 2 and 5 (395 against 314, 1145 against 509), because it switches more.`);
+BUL("**Base quantum.** A larger top quantum lowers waiting on W4 (2127 at 2, 1637 at 12) and raises response on W3 (2.5 to 16.5).");
+BUL("**Percentile.** From 50 to 100, waiting on W4 falls from 2005 to 1772 and response rises from 99 to 142.");
+BUL("**Queue count.** Two queues wait slightly less than three on W3 (210 against 224) but respond more slowly (5.6 against 4.1); four or five change little.");
+BUL("**Boost interval and α.** Both have small effects. α hardly matters because our short (1 to 4) and long (20 to 60) bursts are well separated.");
+
+H2("7.5 Stress and starvation");
+const gStr = FIG(R("stress.png"), "Repeated stress runs with 60, 120 and 240 processes.", 480);
+P(`In Figure ${gStr}, the longest wait under SRTF and PRIO reaches about 14,000 units at 240 processes, while AW-MLFQ stays at 157, 268 and 512 for 60, 120 and 240 processes. The bound grows with the number of processes, as it does for RR (126, 214, 384). Most processes still exceed the 100-unit threshold at least once (102 of 120, RR 96), so under overload AW-MLFQ bounds waits but does not make them short. In the starvation test with a constant stream of short jobs, the long job waits 300 units under PRIO and 51 under AW-MLFQ.`);
+
+H2("7.6 Gaming test");
+const gGame = FIG(R("gantt_gaming.png"), "Gaming test: AW-MLFQ without and with the allotment rule, and RR.", 520);
+P(`In Figure ${gGame}, without the allotment rule the gaming process P1 stays in queue 0 and finishes at 60, while the honest CPU-bound P2 waits up to 52 units at once and finishes at 97. With the rule, P1 finishes at 98, P2's longest wait falls to 20 and it finishes at 86, and the interactive P3 finishes at 28 instead of 36.`);
+
+H2("7.7 Hypotheses");
+const tHyp = TABLE("Outcome of the hypotheses.", ["Hypothesis", "Outcome", "Evidence"], [
+  ["H1. Faster response than FCFS and SRTF", "Supported on W3, partly on W2", "W3: 4.1 against 53.5 and 36.5, also below RR. W2: equal to FCFS, better than SRTF on 8 of 10 seeds"],
+  ["H2. Lower turnaround than RR on W3", "Supported", "333 against 441, on 10 of 10 seeds"],
+  ["H3. SRTF best for waiting on W1", "Not supported", "PRIO is lower (1804 against 1882, on 8 of 10 seeds)"],
+  ["H4. More switches than FCFS", "Supported except on W2", "More on all seeds of W1, W3, W4, W5; identical on W2"],
+  ["H5. Bounded longest wait under overload", "Supported", "268 against 6432 for PRIO; grows with the number of processes"],
+  ["H6. Gaming prevented, honest jobs unaffected", "Supported in our test", "Gamer finishes at 98 instead of 60; 49 of 50 schedules unchanged"],
+], [2.9, 2.1, 4.4], { size: 18 });
+P(`Table ${tHyp} summarizes the outcome. A likely reason for H3 is that SRTF is optimal for single bursts, while our processes have several: it orders bursts rather than whole jobs, whereas PRIO completes high-priority jobs early.`);
+
+// ---------------------------------------------------------------- 8, 9
+
 H1("8. Limitations and Future Improvements");
-TODO("[To be written.]");
+P("**Limitations**");
+BUL("The model has one CPU and a constant switch cost, and the workloads are synthetic with well-separated short and long bursts.");
+BUL("Ten seeds show clear differences but do not support strong statistical claims.");
+BUL("Response time covers only the first run of a process, not later interactive bursts.");
+BUL("Under overload, aging every 50 units makes AW-MLFQ behave much like RR.");
+BUL("The adaptive quantum trades response time for waiting time, and AW-MLFQ loses to FCFS on waiting when switches are expensive.");
+BUL("Only one gaming pattern was tested.");
+P("**Future improvements**");
+BUL("Scale the aging interval with the load instead of using a fixed value.");
+BUL("Account for the switch cost when choosing quanta.");
+BUL("Measure the response time of every interactive burst.");
+BUL("Use recorded traces, more seeds and confidence intervals, and more gaming patterns.");
+BUL("Extend the simulator to several CPUs.");
+
 H1("9. Conclusion");
-TODO("[To be written.]");
+P("We built a deterministic CPU scheduling simulator with four baseline policies and our own scheduler, AW-MLFQ, and checked it with 193 automated checks and eight invariants on every run. Over 50 generated workloads, AW-MLFQ gave the best response time on the CPU-bound, mixed and phase-change workloads, lower waiting time than RR wherever the two differed, and far shorter longest waits than SRTF and PRIO. The allotment rule stopped the gaming process we tested.");
+P("It is not the best at everything. SRTF waits less on every workload except the I/O-bound one, PRIO and FCFS wait less on the CPU-bound, phase-change and most stress runs, RR has the shortest longest waits, and one of our six hypotheses was not supported. AW-MLFQ suits systems where interactive response and protection from starvation matter more than average waiting time, and where context switches are cheap.");
 
 // ---------------------------------------------------------------- references
 
@@ -459,8 +628,6 @@ const refs = [
 ];
 refs.forEach((r, i) => body.push(new Paragraph({ spacing: { after: 80, line: 264 }, indent: { left: 540, hanging: 540 },
   tabStops: [{ type: TabStopType.LEFT, position: 540 }], children: [new TextRun({ text: `[${i + 1}]\t${r}`, size: 20 })] })));
-H1("Appendices");
-TODO("[Optional: full option list, workload file format, sample outputs, per-seed tables.]");
 
 // ---------------------------------------------------------------- document
 
