@@ -126,6 +126,7 @@ non-negative, bursts positive. Arrivals are at most 1,000,000,000 and every othe
 | `w4_stress.txt` | W4: 120 processes arriving in bursts (seed 4) |
 | `w5_phase.txt` | W5: processes that change behavior halfway (20, seed 5) |
 | `gaming.txt` | a process that tries to game the scheduler (see below) |
+| `starvation.txt` | one long job against a steady stream of 100 short ones (run with `--cs=0`) |
 
 Generator types: `io` (short CPU bursts 1 to 4, I/O 6 to 20, 70% CPU load), `cpu` (long CPU
 bursts 20 to 60, arriving together), `mixed` (half of each, 90% load), `stress` (mixed, groups

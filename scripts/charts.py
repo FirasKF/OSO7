@@ -128,6 +128,33 @@ def gantt():
                 {1: "P1 (gamer)", 2: "P2 (CPU-bound)", 3: "P3 (interactive)"})
 
 
+def starvation():
+    """One long job (P1) against a sustained stream of short jobs: when does P1 run?"""
+    os.makedirs(TMP, exist_ok=True)
+    prefix = os.path.join(TMP, "starvation")
+    sched("--algo=ALL", "--cs=0", "--input=workloads/starvation.txt", f"--csv={prefix}")
+    pols = ["SRTF", "PRIO", "AWMLFQ"]
+    fig, ax = plt.subplots(figsize=(9, 2.6))
+    end = 0
+    for row, pol in enumerate(pols):
+        y = len(pols) - 1 - row
+        with open(f"{prefix}_{pol}_gantt.csv", newline="") as f:
+            for s in csv.DictReader(f):
+                a, b, pid = int(s["start"]), int(s["end"]), int(s["pid"])
+                end = max(end, b)
+                ax.barh(y, b - a, left=a, height=0.6, color=SLOTS[0] if pid == 1 else "#f9cdb3")
+    ax.axvline(300, color=MUTED, linewidth=0.8, linestyle="--")
+    ax.text(301, len(pols) - 0.55, "short jobs end", fontsize=7.5, color=MUTED, va="bottom")
+    ax.set_yticks(range(len(pols)))
+    ax.set_yticklabels([LABEL[p] for p in reversed(pols)])
+    ax.set_xlim(0, end)
+    ax.set_xlabel("Simulated time (time units)")
+    ax.grid(visible=False)
+    handles = [Patch(color=SLOTS[0], label="P1 (long job)"), Patch(color="#f9cdb3", label="short jobs")]
+    ax.legend(handles=handles, ncol=2, loc="upper left", bbox_to_anchor=(0, -0.28), fontsize=8)
+    save(fig, "gantt_starvation.png")
+
+
 def quanta():
     """Adaptive quantum of each queue over time (W1 CPU-bound and W3 mixed)."""
     os.makedirs(TMP, exist_ok=True)
@@ -278,7 +305,7 @@ def stress():
 
 def main():
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
-    jobs = {"gantt": [gantt, quanta], "compare": [compare], "ablation": [ablation], "sweeps": [sweeps],
+    jobs = {"gantt": [gantt, starvation, quanta], "compare": [compare], "ablation": [ablation], "sweeps": [sweeps],
             "stress": [stress]}
     for name, fns in jobs.items():
         if what in ("all", name):

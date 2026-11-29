@@ -174,9 +174,10 @@ static void enqueue(Sim *s, Proc *p, int reason)
  * in the queue where that burst started, and every `every` bursts set the
  * queue's quantum to the percentile of the remembered ones, within the
  * queue's limits. So about pct% of the bursts a queue receives fit in one
- * quantum. (Recording in the queue where the burst finished would be
- * biased: a queue only sees the bursts that already fit its quantum, so
- * its quantum could only shrink.) */
+ * quantum. (Recording in the queue where the burst finished would leave
+ * out the long bursts a queue demotes. It waits slightly less in our
+ * experiments, but under overload it responds more slowly and its longest
+ * wait is higher.) */
 static void adapt(Sim *s, int l, int len)
 {
     int w = s->cfg.window;
