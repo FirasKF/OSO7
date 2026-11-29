@@ -446,7 +446,7 @@ BUL("**Extreme input:** very large values overflowed the clock, and `--alpha=nan
 
 H1("6. Experimental Setup and Testing Methodology");
 H2("6.A Hardware environment");
-P("Laptop with an AMD Ryzen 7 5800H (8 cores, 3.2 GHz) and 16 GB of memory. All results are in simulated time and deterministic, so the hardware affects only how long the experiments take (about 15 seconds).");
+P("The Phase 2 runs used the ICS 433 lab machine, a VirtualBox virtual machine with 2 virtual CPUs and 3 GB of memory running Ubuntu 22.04. The final results were produced on its host, a laptop with an AMD Ryzen 7 5800H (8 cores, 3.2 GHz) and 16 GB of memory. All results are in simulated time and deterministic, so the hardware affects only how long the experiments take (about 15 seconds).");
 H2("6.B Software environment");
 const tSw = TABLE("Software environments.", ["Item", "Windows", "Linux"], [
   ["System", "Windows 11 Home (build 26300)", "Ubuntu 24.04 (WSL2)"],
