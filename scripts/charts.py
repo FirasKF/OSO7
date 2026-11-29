@@ -163,7 +163,9 @@ def compare():
                                 ("avg_tat", "Average turnaround time", "compare_turnaround.png"),
                                 ("avg_resp", "Average response time", "compare_response.png"),
                                 ("max_wait", "Longest single wait (starvation indicator)", "compare_maxwait.png")]:
-        fig, axes = plt.subplots(1, 5, figsize=(11, 2.6))
+        fig, grid = plt.subplots(2, 3, figsize=(7.2, 4.4))
+        axes = grid.flat
+        axes[5].set_visible(False)                             # five workloads
         for ax, wl in zip(axes, WORKLOADS):
             vals = {r["policy"]: r for r in rows if r["workload"] == wl}
             xs = range(len(POLICIES))
@@ -175,7 +177,8 @@ def compare():
             ax.set_xticklabels(["FCFS", "SRTF", "RR", "PRIO", "AW"], fontsize=7.5)
             ax.set_title(WNAME[wl], fontsize=9, loc="left", color=TEXT)
             ax.grid(axis="x", visible=False)
-        axes[0].set_ylabel("Time units")
+        for ax in grid[:, 0]:
+            ax.set_ylabel("Time units")
         fig.suptitle(f"{label}, mean ± SD over 10 seeds", x=0.01, ha="left", fontsize=10, color=TEXT)
         fig.tight_layout()
         save(fig, name)
